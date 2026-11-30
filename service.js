@@ -159,6 +159,6 @@ export function serve({ port, panel, log = (m) => console.error(`[codez] ${m}`) 
 // pick is what a save or add may change, nothing else of the body.
 function pick(b) {
   const out = {}
-  for (const k of ["key", "base", "customBase", "name"]) if (b[k] !== undefined) out[k] = b[k]
+  for (const k of ["key", "base", "customBase", "name", "only"]) if (b[k] !== undefined) out[k] = b[k]
   return out
 }

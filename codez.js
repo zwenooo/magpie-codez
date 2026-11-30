@@ -19,6 +19,11 @@
 // (all reach the same CodeZ, so a key works on each), or one typed. The
 // answer is kept in the account's metadata; an account signed in before
 // there was a choice has none and goes to BASE.
+//
+// Which APIs a key's models are said to be served on can be narrowed to
+// Responses, set in the panel and kept in the account's metadata too
+// (onlyOf): magpie then translates a chat request for one to Responses
+// instead of relaying it as it was sent.
 
 export const ID = "codez"
 export const BASE = "https://api.codezsy.com/v1"
@@ -74,6 +79,16 @@ export function baseOf(auth) {
   return (chosen && normalBase(chosen)) || BASE
 }
 
+// ONLY are the ways a key's models can be kept to the Responses API: its
+// GPT, Codex and o-series models alone, or every model it lists.
+export const ONLY = ["gpt-responses", "responses"]
+
+// onlyOf is the one an account was set to, "" for none.
+export function onlyOf(auth) {
+  const v = auth?.metadata?.only
+  return ONLY.includes(v) ? v : ""
+}
+
 const CHAT = "@ai-sdk/openai-compatible"
 const RESPONSES = "@ai-sdk/openai"
 const MESSAGES = "@ai-sdk/anthropic"
@@ -118,8 +133,10 @@ export function geminiModel(id) {
   return last(id).startsWith("gemini")
 }
 
-// apisOf is the API a model is asked on, then the others it is served on.
-export function apisOf(id, types) {
+// apisOf is the API a model is asked on, then the others it is served on,
+// by a key kept to Responses as only says (ONLY).
+export function apisOf(id, types, only = "") {
+  if (only === "responses" || (only === "gpt-responses" && openAIModel(id))) return { npm: RESPONSES, also: [] }
   types = Array.isArray(types) ? types : []
   const own = openAIModel(id) ? RESPONSES : claudeModel(id) ? MESSAGES : geminiModel(id) && types.includes("gemini") ? GEMINI : CHAT
   const also = [CHAT]
@@ -139,8 +156,8 @@ export function readsImages(id) {
 // row is a model as OpenCode's provider list has it, the shape magpie's
 // plugin host reads from a models hook. Its name is its id, as CodeZ's
 // console shows it.
-export function row(id, types, base = BASE) {
-  const { npm, also } = apisOf(id, types)
+export function row(id, types, base = BASE, only = "") {
+  const { npm, also } = apisOf(id, types, only)
   const image = readsImages(id)
   return {
     id,
@@ -165,12 +182,12 @@ export function row(id, types, base = BASE) {
 
 // rowsOf is the model list of CodeZ's /v1/models answer, null when the
 // answer is no list.
-export function rowsOf(body, base = BASE) {
+export function rowsOf(body, base = BASE, only = "") {
   if (!Array.isArray(body?.data)) return null
   const out = {}
   for (const m of body.data) {
     if (typeof m?.id !== "string" || !m.id) return null
-    out[m.id] = row(m.id, m.supported_endpoint_types, base)
+    out[m.id] = row(m.id, m.supported_endpoint_types, base, only)
   }
   return out
 }
@@ -304,7 +321,7 @@ export function createPlugin({ fetchImpl = globalThis.fetch } = {}) {
         } catch {
           throw new Error("CodeZ sent no model list")
         }
-        const rows = rowsOf(body, baseOf(auth))
+        const rows = rowsOf(body, baseOf(auth), onlyOf(auth))
         if (!rows) throw new Error("CodeZ sent no model list")
         return rows
       },

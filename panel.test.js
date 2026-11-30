@@ -129,6 +129,25 @@ describe("the panel", () => {
     expect(read().codez.metadata).toEqual({ name: "主" })
   })
 
+  test("a key kept to Responses, and let go again", async () => {
+    const { panel, read, seen } = world({ codez: { type: "api", key: "sk-a1111", metadata: { name: "主" } } })
+    await panel.check()
+    expect(panel.status().accounts[0].check.models[1]).toMatchObject({ uses: "messages", also: ["chat"] })
+    const asked = seen.length
+    await panel.save("codez", { only: "responses" })
+    expect(seen.length).toBe(asked) // the key and address are as they were
+    expect(read().codez.metadata).toEqual({ name: "主", only: "responses" })
+    // what was learned before the change is no longer shown
+    expect(panel.status().accounts[0]).toMatchObject({ only: "responses", check: null })
+    await panel.check()
+    expect(panel.status().accounts[0].check.models.map((m) => [m.uses, m.also])).toEqual([["responses", []], ["responses", []]])
+    await panel.save("codez", { name: "改名" })
+    expect(read().codez.metadata).toEqual({ name: "改名", only: "responses" })
+    await expect(panel.save("codez", { only: "chat" })).rejects.toThrow("没有这个接口选项")
+    await panel.save("codez", { only: "" })
+    expect(read().codez.metadata).toEqual({ name: "改名" })
+  })
+
   test("add and remove", async () => {
     const { panel, read } = world({ codez: { type: "api", key: "sk-a1111" } })
     const { id } = await panel.add({ key: "sk-b2222", name: "Gemini" })

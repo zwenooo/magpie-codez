@@ -183,6 +183,12 @@ const API_TIPS = { chat: "OpenAI Chat Completions（/v1/chat/completions）", re
 const TYPE_API = { openai: "chat", "openai-response": "responses", anthropic: "messages", gemini: "gemini" }
 // CodeZ's other endpoint types, as the panel names them
 const TYPE_NAMES = { "openai-alpha-search": "联网搜索" }
+// whether a key is kept to Responses, as the form offers it
+const ONLY = [
+  ["", "自动", "每个模型走自己的默认接口，它支持的其他接口发来的请求原样转发。"],
+  ["gpt-responses", "GPT 只走 Responses", "这把密钥的 GPT、Codex、o 系列只用 Responses：用 Chat 或 Messages 发来的请求由 magpie 转成 Responses。其他模型不变。"],
+  ["responses", "全部模型只走 Responses", "这把密钥的所有模型（包括 Claude、Gemini）都只用 Responses，其他接口发来的请求由 magpie 转换；Claude、Gemini 会失去自己的原生接口。"],
+]
 const open = new Set()
 let last = null
 let editing = null // account id being edited
@@ -373,14 +379,22 @@ function form(a, done) {
   }
   sel.onchange = showHint
   const addrBox = el("div", "row"); addrBox.append(dropdown(sel), custom)
+  const only = el("select")
+  for (const [v, label, tip] of ONLY) { const o = el("option", "", label); o.value = v; o.title = tip; only.append(o) }
+  only.value = a ? a.only : ""
+  const onlyHint = el("div", "hint")
+  const showOnly = () => { onlyHint.textContent = ONLY.find(([v]) => v === only.value)[2] }
+  only.onchange = showOnly
+  showOnly()
   const save = el("button", "primary", a ? "保存" : "添加")
   const cancel = el("button", "", "取消")
   const bar = el("div", "bar"); bar.append(save, cancel)
-  f.append(el("label", "", "名字"), name, el("label", "", "密钥"), key, el("label", "", "地址"), addrBox, hint, el("span"), bar)
+  f.append(el("label", "", "名字"), name, el("label", "", "密钥"), key, el("label", "", "地址"), addrBox, hint, el("label", "", "接口"), dropdown(only), onlyHint, el("span"), bar)
   showHint()
   cancel.onclick = () => done(false)
   save.onclick = async () => {
     const body = { name: name.value }
+    if (only.value !== (a ? a.only : "")) body.only = only.value
     if (key.value.trim() || !a) body.key = key.value
     if (sel.value !== "" ) { body.base = sel.value; if (sel.value === "custom") body.customBase = custom.value }
     save.disabled = true
@@ -398,13 +412,16 @@ function form(a, done) {
   return f
 }
 
+// kept is whether a keeps m to Responses
+const kept = (a, m) => a.only === "responses" || (a.only === "gpt-responses" && m.family === "GPT")
+
 function modelsTable(a) {
   const c = a.check
   if (!c) return el("div", "muted", "还没检查这把密钥。点上面的「检查密钥」。")
   if (c.status !== 200) return el("div", "err-text", `向 ${host(a.base)} 要模型列表失败：${c.status ? "HTTP " + c.status + " · " : ""}${c.error}`)
   const t = el("table", "inner")
   const h = el("tr")
-  for (const [x, tip] of [["模型"], ["CodeZ 支持的接口", "CodeZ 模型列表里 supported_endpoint_types 标的"], ["magpie 怎么用", "粗体：默认走的接口；其余：客户端用这些接口发来的流式请求原样转发；划掉：CodeZ 没标"], [""]]) {
+  for (const [x, tip] of [["模型"], ["CodeZ 支持的接口", "CodeZ 模型列表里 supported_endpoint_types 标的"], ["magpie 怎么用", "粗体：默认走的接口；其余：客户端用这些接口发来的流式请求原样转发；划掉：CodeZ 没标，或这把密钥限制了接口"], [""]]) {
     const th = el("th"); const s = el("span", tip ? "tip" : "", x); if (tip) s.title = tip; th.append(s); h.append(th)
   }
   t.append(h)
@@ -416,7 +433,7 @@ function modelsTable(a) {
     for (const ap of ["chat", "responses", "messages", "gemini"]) {
       const on = ap === m.uses || m.also.includes(ap)
       const tg = el("span", "tag" + (ap === m.uses ? " own" : on ? "" : " off"), API_NAMES[ap])
-      tg.title = ap === m.uses ? "默认走这个接口" : on ? "这个接口发来的请求原样转发" : "CodeZ 没标这个接口"
+      tg.title = ap === m.uses ? "默认走这个接口" : on ? "这个接口发来的请求原样转发" : kept(a, m) ? "这把密钥限制了接口，发来的请求由 magpie 转成 Responses" : "CodeZ 没标这个接口"
       uses.append(tg)
     }
     const go = el("button", "small", "测试")
@@ -434,7 +451,9 @@ function drawRows() {
   for (const a of last.accounts) {
     const tr = el("tr", "acct")
     const td = (x) => { const d = el("td"); d.append(typeof x === "string" ? document.createTextNode(x) : x); return d }
-    const nm = el("span", a.name ? "" : "faint", who(a))
+    const nm = el("span", "cell")
+    nm.append(el("span", a.name ? "" : "faint", who(a)))
+    if (a.only) { const o = ONLY.find(([v]) => v === a.only); const tg = el("span", "tag own", o[1]); tg.title = o[2]; nm.append(tg) }
     const addr = el("span", "", host(a.base)); if (!a.choice) addr.title = "登录时没选地址，默认发往这里"
     const fam = a.check?.models ? families(a.check.models) || "没有模型" : "—"
     const acts = el("span", "acts")
@@ -597,7 +616,7 @@ function drawTest() {
     const tr = el("tr")
     const name = el("span", "tip", API_NAMES[ap])
     name.title = API_TIPS[ap]
-    const use = m.uses === ap ? "默认走这个接口" : m.also.includes(ap) ? "客户端用它时原样转发" : "不用（CodeZ 没标）"
+    const use = m.uses === ap ? "默认走这个接口" : m.also.includes(ap) ? "客户端用它时原样转发" : kept(a, m) ? "不用（这把密钥只走 Responses）" : "不用（CodeZ 没标）"
     const td = (c, cls) => { const d = el("td", cls || ""); d.append(typeof c === "string" ? document.createTextNode(c) : c); return d }
     let res, said
     if (running.has(keyOf() + "\0" + ap)) { res = cell("running", "测试中…"); said = el("span", "faint", "") }

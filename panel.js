@@ -11,7 +11,7 @@
 
 import fs from "node:fs"
 import path from "node:path"
-import { apisOf, BASE, BASES, baseOf, familyOf, geminiURL, ID, normalBase } from "./codez.js"
+import { apisOf, BASE, BASES, baseOf, familyOf, geminiURL, ID, normalBase, ONLY, onlyOf } from "./codez.js"
 
 const CUSTOM = "custom"
 const TIMEOUT = 60000
@@ -47,9 +47,9 @@ export function nameOf(auth) {
 }
 
 // authWith is auth with what the panel changed: its key, its address
-// (one of BASES, or a typed one) and its name; what else its metadata
-// holds stays. null with why when a change doesn't hold.
-export function authWith(auth, { key, base, customBase, name } = {}) {
+// (one of BASES, or a typed one), its name and whether it is kept to
+// Responses (one of ONLY, "" for not); what else its metadata holds stays. null with why when a change doesn't hold.
+export function authWith(auth, { key, base, customBase, name, only } = {}) {
   const md = { ...(auth?.metadata ?? {}) }
   const out = { ...(auth ?? {}), type: "api" }
   if (key !== undefined) {
@@ -76,13 +76,19 @@ export function authWith(auth, { key, base, customBase, name } = {}) {
     if (n) md.name = n
     else delete md.name
   }
+  if (only !== undefined) {
+    if (only === "") delete md.only
+    else if (ONLY.includes(only)) md.only = only
+    else return { error: "没有这个接口选项" }
+  }
   if (Object.keys(md).length) out.metadata = md
   else delete out.metadata
   return { auth: out }
 }
 
-// list asks base for the models key lists: {status, ms, models, error}.
-export async function list(fetchImpl, base, key, timeout = 15000) {
+// list asks base for the models key lists, each with the APIs magpie uses
+// it on when the key is kept to only: {status, ms, models, error}.
+export async function list(fetchImpl, base, key, only = "", timeout = 15000) {
   const t0 = performance.now()
   let res
   try {
@@ -105,7 +111,7 @@ export async function list(fetchImpl, base, key, timeout = 15000) {
     .filter((m) => typeof m?.id === "string" && m.id)
     .map((m) => {
       const types = Array.isArray(m.supported_endpoint_types) ? m.supported_endpoint_types.filter((t) => typeof t === "string") : []
-      const { npm, also } = apisOf(m.id, types)
+      const { npm, also } = apisOf(m.id, types, only)
       return { id: m.id, family: familyOf(m.id), types, uses: API_OF[npm], also: also.map((x) => API_OF[x]) }
     })
   return { status: res.status, ms, models }
@@ -227,9 +233,10 @@ export class Panel {
         name: nameOf(auth),
         key: tail(auth.key),
         base,
+        only: onlyOf(auth),
         choice: md.base === CUSTOM ? CUSTOM : BASES.some((b) => b.value === md.base) ? md.base : md.base ? CUSTOM : "",
         customBase: md.base === CUSTOM ? (normalBase(md.customBase) ?? "") : "",
-        check: c && c.key === auth.key && c.base === base ? { at: c.at, status: c.status, ms: c.ms, error: c.error, models: c.models } : null,
+        check: c && c.key === auth.key && c.base === base && c.only === onlyOf(auth) ? { at: c.at, status: c.status, ms: c.ms, error: c.error, models: c.models } : null,
       }
     })
     // which address each key goes to now, not when it was timed
@@ -258,8 +265,9 @@ export class Panel {
     await Promise.all(
       list_.map(async ({ id, auth }) => {
         const base = baseOf(auth)
-        const r = await list(this.fetch, base, auth.key)
-        this.checks.set(id, { at: Date.now(), key: auth.key, base, ...r })
+        const only = onlyOf(auth)
+        const r = await list(this.fetch, base, auth.key, only)
+        this.checks.set(id, { at: Date.now(), key: auth.key, base, only, ...r })
       }),
     )
   }
@@ -301,7 +309,7 @@ export class Panel {
     return { at: Date.now(), id, model, base, results: out }
   }
 
-  // save changes id's key, address or name; a new key is asked for its
+  // save changes id's key, address, name or APIs; a new key is asked for its
   // models first, and one CodeZ refuses isn't saved.
   async save(id, change) {
     const { auth } = this.find(id)
@@ -319,10 +327,10 @@ export class Panel {
     const next = r.auth
     const moved = !auth || next.key !== auth.key || baseOf(next) !== baseOf(auth)
     if (moved) {
-      const c = await list(this.fetch, baseOf(next), next.key)
+      const c = await list(this.fetch, baseOf(next), next.key, onlyOf(next))
       if (c.status === 401 || c.status === 403) throw Object.assign(new Error(`CodeZ 拒绝了这把密钥（HTTP ${c.status}）：${c.error}`), { code: 400 })
       if (c.status !== 200) throw Object.assign(new Error(`${baseOf(next)} 没有列出模型（${c.status ? "HTTP " + c.status : c.error}），没有保存`), { code: 502 })
-      this.checks.set(id, { at: Date.now(), key: next.key, base: baseOf(next), ...c })
+      this.checks.set(id, { at: Date.now(), key: next.key, base: baseOf(next), only: onlyOf(next), ...c })
     }
     await this.client.auth.set({ path: { id }, body: next })
     this.note(`${did} ${nameOf(next) || id}（${tail(next.key)} · ${new URL(baseOf(next)).host}）`)

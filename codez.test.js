@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { apisOf, BASE, BASES, baseOf, createPlugin, familyOf, geminiURL, normalBase, summary, openAIModel, readsImages, rowsOf } from "./codez.js"
+import { apisOf, BASE, BASES, baseOf, createPlugin, familyOf, geminiURL, normalBase, onlyOf, summary, openAIModel, readsImages, rowsOf } from "./codez.js"
 import * as entry from "./index.js"
 
 // Entries as CodeZ's /v1/models answered on 2026-11-25, one per key group.
@@ -147,6 +147,34 @@ describe("where a key's requests go", () => {
     expect(rows["gpt-6.2-sol"].api.url).toBe("https://api-s.codezsy.com/v1")
     await p.auth.usage(async () => auth)
     expect(seen.map((x) => x.url)).toEqual(["https://api-s.codezsy.com/v1/models", "https://api-s.codezsy.com/v1/models"])
+  })
+})
+
+describe("a key kept to Responses", () => {
+  const R = { npm: "@ai-sdk/openai", also: [] }
+  const auth = (only) => ({ type: "api", key: "sk-s", metadata: { only } })
+  const rowsFor = (only) => createPlugin({ fetchImpl: fakeFetch(() => json(200, LIST)).f }).provider.models({ models: {} }, { auth: auth(only) })
+
+  test("GPT alone, or every model; anything else is neither", () => {
+    expect(apisOf("gpt-6.2-sol", ["openai"], "gpt-responses")).toEqual(R)
+    expect(apisOf("codex-auto-review", ["openai"], "gpt-responses")).toEqual(R)
+    expect(apisOf("claude-opus-5-5", ["anthropic", "openai"], "gpt-responses")).toEqual(apisOf("claude-opus-5-5", ["anthropic", "openai"]))
+    expect(apisOf("claude-opus-5-5", ["anthropic", "openai"], "responses")).toEqual(R)
+    expect(onlyOf(auth("responses"))).toBe("responses")
+    expect(onlyOf(auth("chat"))).toBe("")
+    expect(onlyOf({ type: "api", key: "k" })).toBe("")
+  })
+
+  test("the rows magpie reads name no other API", async () => {
+    const gpt = await rowsFor("gpt-responses")
+    expect(gpt["gpt-6.2-sol"].api.npm).toBe(R.npm)
+    expect(gpt["gpt-6.2-sol"].also).toBeUndefined()
+    expect(gpt["claude-opus-5-5"]).toEqual((await rowsFor(undefined))["claude-opus-5-5"])
+    for (const r of Object.values(await rowsFor("responses"))) {
+      expect(r.api.npm).toBe(R.npm)
+      expect(r.also).toBeUndefined()
+    }
+    expect((await rowsFor("chat"))["gpt-6.2-sol"].also).toEqual(["@ai-sdk/openai-compatible"])
   })
 })
 
