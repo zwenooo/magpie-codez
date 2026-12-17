@@ -3,19 +3,19 @@
 // 127.0.0.1 at the plugin's port. The theme goes with it in the address.
 ;(async () => {
   const say = document.getElementById("say")
-  await magpie.ready
-  let port = 3589
   try {
-    const o = await magpie.options.get()
-    if (Number(o?.port) > 0) port = Number(o.port)
-  } catch {}
-  let base = magpie.service || `http://127.0.0.1:${port}/`
-  if (!base.endsWith("/")) base += "/"
-  const t = magpie.theme || {}
-  const theme = encodeURIComponent(JSON.stringify({ dark: !!t.dark, tokens: t.tokens || {} }))
-  // a refused address leaves the frame here, with no error to catch
-  setTimeout(() => {
-    say.textContent = `CodeZ 面板没有打开：它的服务（${base}）没有回应。在「插件」页确认 CodeZ 是打开的；端口被别的程序占用时，在 CodeZ 的选项里改 port。`
-  }, 8000)
-  location.assign(base + "#theme=" + theme)
+    await magpie.ready
+    const port = Number((await magpie.options.get())?.port ?? 3589)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("插件选项 port 必须是 1 至 65535 的整数。")
+    let base = magpie.service || `http://127.0.0.1:${port}/`
+    if (!base.endsWith("/")) base += "/"
+    const t = magpie.theme || {}
+    const theme = encodeURIComponent(JSON.stringify({ dark: !!t.dark, tokens: t.tokens || {} }))
+    setTimeout(() => {
+      say.textContent = `CodeZ 面板没有回应。请查看插件启动日志；如果端口 ${port} 持续被占用，请在插件选项中更改 port。`
+    }, 15000)
+    location.replace(base + "#theme=" + theme)
+  } catch (err) {
+    say.textContent = `无法打开 CodeZ 面板：${err.message}`
+  }
 })()

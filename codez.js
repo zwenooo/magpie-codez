@@ -1,4 +1,4 @@
-// CodeZ (codezsy.com) as a provider in magpie, signed in with an API key.
+// CodeZ (codezsy.com) as a provider in magpie, configured in the CodeZ panel.
 //
 // CodeZ is a new-api relay at https://api.codezsy.com. One key reaches the
 // models of its group: GET /v1/models lists them, each with the APIs CodeZ
@@ -15,10 +15,9 @@
 // The other APIs a model is served on go in `also`, so a client's request
 // on one of them is relayed as it was sent.
 //
-// Where a key's requests go is asked at sign-in: one of CodeZ's addresses
-// (all reach the same CodeZ, so a key works on each), or one typed. The
-// answer is kept in the account's metadata; an account signed in before
-// there was a choice has none and goes to BASE.
+// Where a key's requests go is set in the CodeZ panel: one of CodeZ's
+// addresses or one typed. The address is kept in the account's metadata;
+// an account signed in before there was a choice has none and goes to BASE.
 //
 // Which APIs a key's models are said to be served on can be narrowed to
 // Responses, set in the panel and kept in the account's metadata too
@@ -30,28 +29,23 @@ export const BASE = "https://api.codezsy.com/v1"
 export const SITE = "https://codezsy.com"
 export const KEYS = "https://codezsy.com/console/token"
 
-// CodeZ's addresses offered at sign-in, all in front of the same CodeZ (a
-// key works on each). The hint is shown beside the choice on the command
-// line and when the pointer rests on it in the window. BASE stays where an
-// account signed in before there was a choice goes.
+// All three addresses reach the same CodeZ. BASE stays where an account
+// added before the panel offered a choice goes.
 export const BASES = [
   {
     value: "https://api-cfmax.codezsy.com/v1",
     label: "api-cfmax.codezsy.com",
-    hint: "Cloudflare's best-picked nodes, a steady route. Through Cloudflare: a request whose answer hasn't started within 100 s is cut (524); streamed ones start at once.",
-    hintZh: "Cloudflare 优选节点，线路稳定。经过 Cloudflare：100 秒内还没开始回应的请求会被断开（524），流式请求一开始就有回应，不受影响。",
+    hint: "Cloudflare 优选节点，线路稳定。经过 Cloudflare：100 秒内还没开始回应的请求会被断开（524），流式请求一开始就有回应，不受影响。",
   },
   {
     value: "https://codezsy.com/v1",
     label: "codezsy.com",
-    hint: "The main site's own address, the one its console is on. Through Cloudflare, with the same 100 s limit.",
-    hintZh: "主站域名，和网站、控制台同一个地址。经过 Cloudflare，同样有 100 秒的限制。",
+    hint: "主站域名，和网站、控制台同一个地址。经过 Cloudflare，同样有 100 秒的限制。",
   },
   {
     value: "https://api-s.codezsy.com/v1",
     label: "api-s.codezsy.com",
-    hint: "Relays on several servers, not through Cloudflare: no 100 s limit, for long requests that don't stream.",
-    hintZh: "多台服务器中转，不经过 Cloudflare，没有 100 秒的限制，适合不走流式的长请求。",
+    hint: "多台服务器中转，不经过 Cloudflare，没有 100 秒的限制，适合不走流式的长请求。",
   },
 ]
 const CUSTOM = "custom"
@@ -223,48 +217,34 @@ export function summary(base, ids) {
   return [new URL(base).host, ...(ids.length ? shown : ["no models"])].join(" · ")
 }
 
-const refused = (status) => `CodeZ refused this key (HTTP ${status}): check it at ${KEYS}, then sign in again`
+const refused = (status) => `CodeZ 拒绝了这把密钥（HTTP ${status}），请在「CodeZ 面板」中编辑或更换密钥。`
 
-export function createPlugin({ fetchImpl = globalThis.fetch } = {}) {
+// Magpie owns the provider editor. It always offers Add / Sign in again,
+// even for a provider managed by a page. Never accept a second key there.
+const panelOnly = "请打开 Magpie 侧栏的「插件 → CodeZ 面板」，在那里添加或更换密钥。"
+
+export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => false } = {}) {
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
       // ??= keeps a provider the user set up in plugins.json
-      cfg.provider[ID] ??= { name: "CodeZ", npm: CHAT, api: BASE, models: {} }
+      cfg.provider[ID] ??= { name: "CodeZ", website: SITE, npm: CHAT, api: BASE, models: {} }
     },
 
     auth: {
-      provider: ID,
-      methods: [
-        {
-          type: "api",
-          label: "CodeZ API key",
-          placeholder: "sk-…",
-          // no authorize: magpie asks the key, then keeps these answers
-          // as the account's metadata (baseOf)
-          prompts: [
-            {
-              type: "select",
-              key: "base",
-              message: "Which CodeZ address should this key's requests go to?",
-              messages: { zh: "这把密钥的请求发到哪个 CodeZ 地址？" },
-              options: [
-                ...BASES.map((b) => ({ label: b.label, value: b.value, hint: b.hint, hints: { zh: b.hintZh } })),
-                { label: "Other address…", labels: { zh: "自定义地址…" }, value: CUSTOM, hint: "Type it next: its /v1 base, or only the host", hints: { zh: "下一步填写：/v1 那一级，只填域名会自动补 /v1" } },
-              ],
-            },
-            {
-              type: "text",
-              key: "customBase",
-              message: "Address (its /v1 base)",
-              messages: { zh: "地址（/v1 那一级）" },
-              placeholder: "https://api.codezsy.com/v1",
-              when: { key: "base", op: "eq", value: CUSTOM },
-              validate: (v) => (normalBase(v) ? undefined : "Type an http(s) address, such as https://api.codezsy.com/v1"),
-            },
-          ],
-        },
-      ],
+      // Magpie enumerates hooks again on client.auth.set. Don't advertise
+      // an unconfigured provider (and therefore a second sign-in) on install.
+      get provider() { return configured() ? ID : undefined },
+      methods: [{
+        type: "api",
+        label: "CodeZ panel",
+        labels: { zh: "CodeZ 面板" },
+        // A select with no options traps the CLI in a “1 to 0” prompt.
+        // Decline the unsupported flow before Magpie asks for any input.
+        ask() { throw new Error(panelOnly) },
+        // Never let a direct API-key call skip validation in the panel.
+        authorize: async () => ({ type: "failed", error: panelOnly }),
+      }],
       // magpie puts the key on each request in the header the model's own
       // API takes (x-goog-api-key for a Gemini model's), whichever API the
       // request is on; CodeZ's Responses API reads only Authorization. So

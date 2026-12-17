@@ -106,14 +106,14 @@ export async function list(fetchImpl, base, key, only = "", timeout = 15000) {
     body = await res.json()
   } catch {}
   if (!res.ok) return { status: res.status, ms, error: errorOf(body) || `HTTP ${res.status}` }
-  if (!Array.isArray(body?.data)) return { status: res.status, ms, error: "CodeZ 没有回模型列表" }
-  const models = body.data
-    .filter((m) => typeof m?.id === "string" && m.id)
-    .map((m) => {
-      const types = Array.isArray(m.supported_endpoint_types) ? m.supported_endpoint_types.filter((t) => typeof t === "string") : []
-      const { npm, also } = apisOf(m.id, types, only)
-      return { id: m.id, family: familyOf(m.id), types, uses: API_OF[npm], also: also.map((x) => API_OF[x]) }
-    })
+  if (!Array.isArray(body?.data) || body.data.some((m) => typeof m?.id !== "string" || !m.id)) {
+    return { status: 0, ms, invalidList: true, error: `CodeZ 返回 HTTP ${res.status}，但模型列表格式错误` }
+  }
+  const models = body.data.map((m) => {
+    const types = Array.isArray(m.supported_endpoint_types) ? m.supported_endpoint_types.filter((t) => typeof t === "string") : []
+    const { npm, also } = apisOf(m.id, types, only)
+    return { id: m.id, family: familyOf(m.id), types, uses: API_OF[npm], also: also.map((x) => API_OF[x]) }
+  })
   return { status: res.status, ms, models }
 }
 
@@ -188,6 +188,21 @@ function textOf(api, b) {
   return ""
 }
 
+// Magpie retains installed providers in plugin-providers.json even when
+// their last key goes away (keepUnloaded). Keep their hooks reachable so
+// an old native button shows the panel directions and the new icon.
+function previouslyListed(configDir) {
+  const file = path.join(configDir, "plugin-providers.json")
+  let providers
+  try {
+    providers = JSON.parse(fs.readFileSync(file, "utf8"))
+  } catch (err) {
+    if (err.code === "ENOENT") return false
+    throw new Error(`无法读取 Magpie 供应商列表：${file}`)
+  }
+  return providers?.some((p) => p.id === ID) === true
+}
+
 // Panel is the panel's state over magpie's config folder: the accounts
 // read from plugin-auth.json, what was last learned of each, and the
 // changes, made through client.
@@ -200,6 +215,7 @@ export class Panel {
     this.checks = new Map() // account id → {at, base, status, ms, models, error}
     this.speeds = null // {at, rows: [{id, base, label, status, ms, error}]}
     this.events = []
+    this.registered = this.accounts().length > 0 || previouslyListed(configDir)
   }
 
   note(msg) {
@@ -236,7 +252,7 @@ export class Panel {
         only: onlyOf(auth),
         choice: md.base === CUSTOM ? CUSTOM : BASES.some((b) => b.value === md.base) ? md.base : md.base ? CUSTOM : "",
         customBase: md.base === CUSTOM ? (normalBase(md.customBase) ?? "") : "",
-        check: c && c.key === auth.key && c.base === base && c.only === onlyOf(auth) ? { at: c.at, status: c.status, ms: c.ms, error: c.error, models: c.models } : null,
+        check: c && c.key === auth.key && c.base === base && c.only === onlyOf(auth) ? { at: c.at, status: c.status, ms: c.ms, invalidList: c.invalidList, error: c.error, models: c.models } : null,
       }
     })
     // which address each key goes to now, not when it was timed
@@ -245,7 +261,7 @@ export class Panel {
     return {
       at: Date.now(),
       file: this.file,
-      bases: BASES.map((b) => ({ value: b.value, label: b.label, hint: b.hintZh })),
+      bases: BASES,
       fallback: BASE,
       accounts,
       speeds,
@@ -316,9 +332,16 @@ export class Panel {
     return this.write(id, auth, change, "已修改")
   }
 
-  // add signs in one more key, as magpie's own sign-in would.
+  // Reserve one slot through validation and save. Two open panels must
+  // not both choose the first slot and overwrite each other's key.
   async add(change) {
-    return this.write(freshID(this.all()), null, { base: BASES[0].value, ...change }, "已添加")
+    if (this.adding) throw Object.assign(new Error("正在添加密钥，请稍后再试"), { code: 409 })
+    this.adding = true
+    try {
+      return await this.write(freshID(this.all()), null, { base: BASES[0].value, ...change }, "已添加")
+    } finally {
+      this.adding = false
+    }
   }
 
   async write(id, auth, change, did) {
@@ -333,6 +356,7 @@ export class Panel {
       this.checks.set(id, { at: Date.now(), key: next.key, base: baseOf(next), only: onlyOf(next), ...c })
     }
     await this.client.auth.set({ path: { id }, body: next })
+    this.registered = true
     this.note(`${did} ${nameOf(next) || id}（${tail(next.key)} · ${new URL(baseOf(next)).host}）`)
     return { id }
   }
@@ -340,6 +364,8 @@ export class Panel {
   async remove(id) {
     const { auth } = this.find(id)
     await this.client.auth.remove({ path: { id } })
+    // Magpie keeps the provider after logout. Its account list, not its
+    // registration, determines signedIn; the native button still needs a hook.
     this.checks.delete(id)
     this.note(`已删除 ${nameOf(auth) || id}（${tail(auth.key)}）`)
     return { id }

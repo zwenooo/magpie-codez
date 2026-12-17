@@ -15,6 +15,8 @@
 import crypto from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
+import { once as onceEvent } from "node:events"
+import { setTimeout as delay } from "node:timers/promises"
 import path from "node:path"
 import { execFile } from "node:child_process"
 import { fileURLToPath } from "node:url"
@@ -51,13 +53,21 @@ const CORS = {
   Vary: "Origin",
 }
 
+// A sandboxed WebKit frame has an opaque origin: 'self' alone does not
+// match its own HTTP requests. Name only this listener's two resources.
+// Keep 'self' for magpie web, which expands it to the proxied service root.
+function panelPolicy(host) {
+  const origin = `http://${host}` // checked by hostOK before serving the page
+  return `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: ${origin}/icon.png; connect-src 'self' ${origin}/api/; base-uri 'none'; form-action 'none'`
+}
+
 function send(res, code, type, body, extra = {}) {
   res.writeHead(code, {
+    "Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'none'",
     ...extra,
     "Content-Type": type,
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'",
   })
   res.end(body)
 }
@@ -84,9 +94,29 @@ function body(req) {
   })
 }
 
-// serve starts the panel's server on 127.0.0.1:port over panel (panel.js
-// Panel), and answers it.
-export function serve({ port, panel, log = (m) => console.error(`[codez] ${m}`) }) {
+// The previous host can still hold the page port while Magpie upgrades.
+// Wait on that exact port, not a random one: the launcher and web proxy both
+// use it. Stay inside Magpie's 20 s plugin load deadline.
+const HANDOVER_MS = 12000
+async function bind(server, port, log, handoverMs) {
+  const deadline = performance.now() + handoverMs
+  let retry = 100
+  for (;;) {
+    try {
+      server.listen(port, "127.0.0.1")
+      await onceEvent(server, "listening")
+      return
+    } catch (err) {
+      const left = deadline - performance.now()
+      if (err.code !== "EADDRINUSE" || left <= 0) throw err
+      if (retry === 100) log(`127.0.0.1:${port} 正被占用，正在等待旧进程释放端口`)
+      await delay(Math.min(retry, left))
+      retry = Math.min(500, retry * 2)
+    }
+  }
+}
+
+export async function serve({ port, panel, log = (m) => console.error(`[codez] ${m}`), handoverMs = HANDOVER_MS }) {
   const token = crypto.randomBytes(24).toString("hex")
   const page = () => fs.readFileSync(path.join(HERE, "ui", "panel.html"), "utf8").replace("__CODEZ_TOKEN__", token)
   const icon = fs.readFileSync(path.join(HERE, "ui", "icon.png"))
@@ -106,7 +136,7 @@ export function serve({ port, panel, log = (m) => console.error(`[codez] ${m}`) 
     const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`)
     try {
       if (req.method === "GET" && !url.pathname.startsWith("/api/")) {
-        if (url.pathname === "/") return send(res, 200, "text/html; charset=utf-8", page())
+        if (url.pathname === "/") return send(res, 200, "text/html; charset=utf-8", page(), { "Content-Security-Policy": panelPolicy(req.headers.host) })
         if (url.pathname === "/icon.png") return send(res, 200, "image/png", icon)
         return send(res, 404, "text/plain", "not found")
       }
@@ -150,8 +180,9 @@ export function serve({ port, panel, log = (m) => console.error(`[codez] ${m}`) 
       return json(res, code, { error: String(e?.message ?? e) })
     }
   })
-  server.on("error", (e) => log(`the panel's server on 127.0.0.1:${port}: ${e.message}`))
-  server.listen(port, "127.0.0.1", () => log(`panel at http://127.0.0.1:${port}/`))
+  await bind(server, port, log, handoverMs)
+  server.on("error", (e) => log(`CodeZ 面板服务 127.0.0.1:${port}：${e.message}`))
+  log(`panel at http://127.0.0.1:${port}/`)
   server.unref?.()
   return server
 }

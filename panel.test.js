@@ -114,6 +114,23 @@ describe("the panel", () => {
     expect(JSON.stringify(s)).not.toContain('"sk-a1111"')
   })
 
+  test("an HTTP 200 without a valid model list cannot register a first key", async () => {
+    const { panel, read } = world({})
+    for (const invalid of [{}, { data: [{ id: "" }] }, { data: [null] }]) {
+      panel.fetch = async () => json(200, invalid)
+      await expect(panel.add({ key: "sk-a1111" })).rejects.toThrow("模型列表格式错误")
+      expect(read()).toEqual({})
+      expect(panel.registered).toBe(false)
+    }
+  })
+
+  test("bad data is reported separately from a refused key or unreachable server", async () => {
+    const { panel } = world({ codez: { type: "api", key: "sk-a1111" } })
+    panel.fetch = async () => json(200, {})
+    await panel.check()
+    expect(panel.status().accounts[0].check).toMatchObject({ invalidList: true, status: 0 })
+  })
+
   test("a changed key is tried first; one CodeZ refuses isn't saved", async () => {
     const { panel, read } = world({ codez: { type: "api", key: "sk-a1111" } })
     await expect(panel.save("codez", { key: "sk-w4444" })).rejects.toThrow("拒绝")
@@ -146,6 +163,35 @@ describe("the panel", () => {
     await expect(panel.save("codez", { only: "chat" })).rejects.toThrow("没有这个接口选项")
     await panel.save("codez", { only: "" })
     expect(read().codez.metadata).toEqual({ name: "改名" })
+  })
+
+  test("upgrades keep a previously listed provider reachable without creating an account", () => {
+    const { panel, read } = world({})
+    const configDir = path.dirname(panel.file)
+    const file = path.join(configDir, "plugin-providers.json")
+    const original = JSON.stringify([{ id: "codez", signedIn: false }])
+    fs.writeFileSync(file, original)
+    const upgraded = new Panel({ configDir, client: panel.client })
+    expect(upgraded.registered).toBe(true)
+    expect(upgraded.accounts()).toEqual([])
+    expect(read()).toEqual({})
+    expect(fs.readFileSync(file, "utf8")).toBe(original)
+  })
+
+  test("the first key is validated before registration; one slot cannot be claimed twice", async () => {
+    const { panel, read } = world({ other: { type: "api", key: "other" } })
+    await expect(panel.add({ key: "invalid" })).rejects.toThrow("拒绝")
+    expect(panel.accounts()).toHaveLength(0)
+    expect(panel.registered).toBe(false)
+    const first = panel.add({ key: "sk-a1111" })
+    await expect(panel.add({ key: "sk-b2222" })).rejects.toMatchObject({ code: 409 })
+    expect(await first).toEqual({ id: "codez" })
+    expect(read().codez.key).toBe("sk-a1111")
+    expect(panel.registered).toBe(true)
+    await panel.remove("codez")
+    expect(panel.registered).toBe(true)
+    expect(panel.accounts()).toEqual([])
+    expect(read()).toEqual({ other: { type: "api", key: "other" } })
   })
 
   test("add and remove", async () => {

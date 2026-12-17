@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { apisOf, BASE, BASES, baseOf, createPlugin, familyOf, geminiURL, normalBase, onlyOf, summary, openAIModel, readsImages, rowsOf } from "./codez.js"
 import * as entry from "./index.js"
+import { readFileSync } from "node:fs"
+import manifest from "./package.json" with { type: "json" }
 
 // Entries as CodeZ's /v1/models answered on 2026-11-25, one per key group.
 const LIST = {
@@ -63,11 +65,20 @@ describe("the plugin's hooks", () => {
     expect(Object.keys(entry)).toEqual(["CodeZ"])
   })
 
+  test("the plugin list, provider and sidebar use the same bundled CodeZ logo", () => {
+    const { magpie } = manifest
+    expect(magpie.name).toBe("CodeZ")
+    expect(magpie.page.icon).toBe("ui/icon.png")
+    const png = readFileSync(new URL(magpie.page.icon, import.meta.url))
+    expect(magpie.icon === `data:image/png;base64,${png.toString("base64")}`).toBe(true)
+    expect(png.length).toBeLessThan(1 << 20)
+  })
+
   test("config declares the provider and keeps the user's own", async () => {
     const p = createPlugin()
     const cfg = {}
     await p.config(cfg)
-    expect(cfg.provider.codez).toEqual({ name: "CodeZ", npm: "@ai-sdk/openai-compatible", api: BASE, models: {} })
+    expect(cfg.provider.codez).toEqual({ name: "CodeZ", website: "https://codezsy.com", npm: "@ai-sdk/openai-compatible", api: BASE, models: {} })
     const own = { provider: { codez: { name: "mine" } } }
     await p.config(own)
     expect(own.provider.codez).toEqual({ name: "mine" })
@@ -126,16 +137,17 @@ describe("where a key's requests go", () => {
     expect(baseOf({ type: "api", key: "k", metadata: { base: "custom", customBase: "nonsense" } })).toBe(BASE)
   })
 
-  test("sign-in asks the address, the other one only when chosen", () => {
-    const [m] = createPlugin().auth.methods
-    const [pick, typed] = m.prompts
-    expect(m.authorize).toBeUndefined() // magpie asks the key and keeps the answers
-    expect(pick.options.map((o) => o.value)).toEqual([...BASES.map((b) => b.value), "custom"])
+  test("a fresh install has no sign-in; only the panel can submit a key", async () => {
+    let configured = false
+    const { auth } = createPlugin({ configured: () => configured })
+    expect(auth.provider).toBeUndefined()
+    configured = true
+    expect(auth.provider).toBe("codez")
+    const [method] = auth.methods
+    expect(() => method.ask({})).toThrow("CodeZ 面板")
+    expect(await method.authorize({})).toMatchObject({ type: "failed" })
     expect(BASES.map((b) => b.label)).toEqual(["api-cfmax.codezsy.com", "codezsy.com", "api-s.codezsy.com"])
-    for (const o of pick.options) expect(o.hint && o.hints.zh).toBeTruthy()
-    expect(typed.when).toEqual({ key: "base", op: "eq", value: "custom" })
-    expect(typed.validate("https://ok.dev/v1")).toBeUndefined()
-    expect(typed.validate("nope")).toContain("http")
+    for (const b of BASES) expect(b.hint).toBeTruthy()
   })
 
   test("the loader, the list and the check all use the account's address", async () => {

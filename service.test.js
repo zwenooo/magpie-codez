@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
+import { once } from "node:events"
 import net from "node:net"
 import { hostOK, originOK, serve } from "./service.js"
 
@@ -25,8 +26,7 @@ const panel = {
   },
 }
 const port = await freePort()
-const server = serve({ port, panel, log: () => {} })
-await new Promise((r) => (server.listening ? r() : server.once("listening", r)))
+const server = await serve({ port, panel, log: () => {} })
 afterAll(() => server.close())
 const base = `http://127.0.0.1:${port}`
 const token = /const TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(base + "/")).text())?.[1]
@@ -49,6 +49,49 @@ test("the page carries the token; /api wants it", async () => {
   expect((await fetch(base + "/icon.png")).headers.get("content-type")).toBe("image/png")
   expect((await fetch(base + "/api/status", { headers: { "X-CodeZ-Token": token, Origin: "https://evil.example" } })).status).toBe(403)
   expect((await fetch(base + "/", { headers: { Host: "evil.example:" + port } })).status).toBe(403)
+})
+
+test("WebKit's opaque frame can load only this listener's icon and API; web can rewrite self", async () => {
+  const page = await fetch(base + "/")
+  const directives = page.headers.get("content-security-policy").split("; ")
+  expect(directives).toContain(`connect-src 'self' ${base}/api/`)
+  expect(directives).toContain(`img-src 'self' data: ${base}/icon.png`)
+  expect(directives).toContain("default-src 'none'")
+  const preflight = await fetch(base + "/api/status", { method: "OPTIONS", headers: { Origin: "null", "Access-Control-Request-Headers": "x-codez-token" } })
+  expect(preflight.status).toBe(204)
+  expect(preflight.headers.get("access-control-allow-origin")).toBe("null")
+  expect(preflight.headers.get("access-control-allow-headers")).toContain("X-CodeZ-Token")
+  const invalid = await fetch(base + "/", { headers: { Host: "evil.example:" + port } })
+  expect(invalid.status).toBe(403)
+  expect(invalid.headers.get("content-security-policy")).not.toContain("evil.example")
+})
+
+test("an upgrade takes over the configured port only once the old host exits", async () => {
+  const old = net.createServer().listen(0, "127.0.0.1")
+  await once(old, "listening")
+  const held = old.address().port
+  const messages = []
+  let next
+  try {
+    next = await serve({ port: held, panel, log: (m) => {
+      messages.push(m)
+      if (messages.length === 1) setTimeout(() => old.close(), 160)
+    } })
+    expect(messages).toHaveLength(2)
+    expect(next.address()).toMatchObject({ address: "127.0.0.1", port: held })
+    expect((await fetch(`http://127.0.0.1:${held}/icon.png`)).status).toBe(200)
+  } finally {
+    if (old.listening) old.close()
+    next?.close()
+  }
+})
+
+test("a persistent conflict fails explicitly; no success log or second listener", async () => {
+  const messages = []
+  await expect(serve({ port, panel, handoverMs: 120, log: (m) => messages.push(m) })).rejects.toMatchObject({ code: "EADDRINUSE" })
+  expect(messages).toHaveLength(1)
+  expect(messages[0]).not.toContain("panel at")
+  expect(server.listening).toBe(true)
 })
 
 test("a save or add passes on only what it may change", async () => {

@@ -13,6 +13,9 @@
   }
   :root.dark { color-scheme: dark; --bg: #1c1c1e; --card: #26262a; --fg: #ececf1; --muted: #a1a1aa; --faint: #71717a; --line: #3f3f46; --accent-soft: #1f3533; }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  #adder .box { max-width: 540px; }
+  .say:empty { display: none; }
   html, body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.5 var(--font); }
   main { padding: 20px 24px 40px; max-width: 1280px; }
   header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -118,21 +121,21 @@
     <span id="state" class="chip"><span class="dot"></span><span>读取中…</span></span>
     <span class="grow"></span>
     <span id="at" class="faint"></span>
-    <button id="check">检查密钥</button>
-    <button id="speed">线路测速</button>
-    <button id="add" class="primary">添加密钥</button>
+    <button id="check" hidden>检查密钥</button>
+    <button id="speed" hidden>线路测速</button>
+    <button id="add" class="primary" hidden>添加密钥</button>
   </header>
-  <div id="say" class="say muted"></div>
+  <div id="say" role="status" class="say muted"></div>
 
   <section id="adder" hidden>
     <div class="box">
-      <h2>添加密钥</h2>
+      <h2>添加密钥 <button class="link" data-open="keys">去 CodeZ 获取 API 密钥 ↗</button></h2>
       <div id="addForm"></div>
     </div>
   </section>
 
-  <section>
-    <h2>密钥 <span class="muted">· magpie 里登录的 CodeZ 密钥，点一行看它的模型</span></h2>
+  <section data-configured hidden>
+    <h2>密钥 <span class="muted">· 点击一行，查看这把密钥能用的模型</span></h2>
     <table>
       <thead><tr>
         <th>名字</th><th>密钥</th><th>地址</th>
@@ -143,12 +146,12 @@
     </table>
   </section>
 
-  <section>
+  <section data-configured hidden>
     <h2>线路测速 <span class="muted">· 用每把密钥向 CodeZ 的每个地址要一次模型列表（各试两次取快的），不花额度</span></h2>
     <div id="speeds" class="muted">还没测。点上面的「线路测速」。</div>
   </section>
 
-  <section>
+  <section data-configured hidden>
     <h2>模型接口测试 <span class="muted">· 直接问 CodeZ（不经过 magpie），每个接口发一句极短的话，会花一点额度</span></h2>
     <div class="box">
       <div class="test-form">
@@ -162,12 +165,12 @@
     </div>
   </section>
 
-  <section>
+  <section data-configured hidden>
     <h2>日志 <span class="muted">· 这次启动以来，最新的在上面</span></h2>
     <pre class="log" id="log"></pre>
   </section>
 
-  <section class="row muted">
+  <section class="row muted" data-configured hidden>
     <span>CodeZ 网站：</span>
     <button class="link" data-open="site">首页</button>
     <button class="link" data-open="keys">令牌（密钥）管理</button>
@@ -352,6 +355,7 @@ function families(models) {
 function stateOf(a) {
   const c = a.check
   if (!c) return cell("", "未检查")
+  if (c.invalidList) return cell("bad", "模型列表格式错误", c.error)
   if (c.status === 200) return cell("ok", `可用 · ${c.ms} ms`, `${new Date(c.at).toLocaleTimeString()} 检查`)
   if (c.status === 401 || c.status === 403) return cell("bad", "密钥被拒绝", c.error)
   return cell("bad", c.status ? `HTTP ${c.status}` : "连不上", c.error)
@@ -368,14 +372,14 @@ function form(a, done) {
   sel.value = a ? (a.choice || last.bases[0].value) : last.bases[0].value
   if (a && !a.choice) {
     // signed in before there was a choice: it goes to the old default
-    const o = el("option", "", host(last.fallback) + "（登录时没选，默认）"); o.value = ""; sel.prepend(o); sel.value = ""
+    const o = el("option", "", host(last.fallback) + "（未指定，默认）"); o.value = ""; sel.prepend(o); sel.value = ""
   }
   const custom = el("input"); custom.placeholder = "https://…/v1"; custom.value = a ? a.customBase : ""
   const hint = el("div", "hint")
   const showHint = () => {
     custom.hidden = sel.value !== "custom"
     const b = last.bases.find((x) => x.value === sel.value)
-    hint.textContent = sel.value === "custom" ? "填 /v1 那一级；只填域名会自动补 /v1。" : b ? b.hint : "这把密钥登录时还没有地址可选，请求发往 " + host(last.fallback) + "。"
+    hint.textContent = sel.value === "custom" ? "填 /v1 那一级；只填域名会自动补 /v1。" : b ? b.hint : "这把密钥沿用旧版默认地址，请求发往" + host(last.fallback) + "。"
   }
   sel.onchange = showHint
   const addrBox = el("div", "row"); addrBox.append(dropdown(sel), custom)
@@ -388,7 +392,8 @@ function form(a, done) {
   showOnly()
   const save = el("button", "primary", a ? "保存" : "添加")
   const cancel = el("button", "", "取消")
-  const bar = el("div", "bar"); bar.append(save, cancel)
+  const bar = el("div", "bar"); bar.append(save)
+  if (a || last.accounts.length) bar.append(cancel)
   f.append(el("label", "", "名字"), name, el("label", "", "密钥"), key, el("label", "", "地址"), addrBox, hint, el("label", "", "接口"), dropdown(only), onlyHint, el("span"), bar)
   showHint()
   cancel.onclick = () => done(false)
@@ -454,7 +459,7 @@ function drawRows() {
     const nm = el("span", "cell")
     nm.append(el("span", a.name ? "" : "faint", who(a)))
     if (a.only) { const o = ONLY.find(([v]) => v === a.only); const tg = el("span", "tag own", o[1]); tg.title = o[2]; nm.append(tg) }
-    const addr = el("span", "", host(a.base)); if (!a.choice) addr.title = "登录时没选地址，默认发往这里"
+    const addr = el("span", "", host(a.base)); if (!a.choice) addr.title = "未指定地址，默认发往这里"
     const fam = a.check?.models ? families(a.check.models) || "没有模型" : "—"
     const acts = el("span", "acts")
     const ed = el("button", "small", "编辑")
@@ -483,9 +488,6 @@ function drawRows() {
       d.append(cellTd)
       body.append(d)
     }
-  }
-  if (!last.accounts.length) {
-    const tr = el("tr"); const d = el("td", "muted", "magpie 里还没有登录 CodeZ 密钥。点「添加密钥」。"); d.colSpan = 6; tr.append(d); body.append(tr)
   }
 }
 
@@ -668,7 +670,10 @@ function draw(s) {
   st.className = "chip " + (s.busy ? "warn" : badN ? "bad" : okN ? "ok" : "")
   st.replaceChildren(el("span", "dot"), el("span", "", s.busy ? `正在${s.busy}…` : `${A.length} 把密钥` + (okN || badN ? ` · ${okN} 把可用` + (badN ? ` · ${badN} 把有问题` : "") : "")))
   $("at").textContent = "更新于 " + new Date(s.at).toLocaleTimeString()
+  for (const el of document.querySelectorAll("[data-configured], #check, #speed")) el.hidden = !A.length
   $("check").disabled = $("speed").disabled = !!s.busy || !A.length
+  if (!A.length && $("adder").hidden) showAdd()
+  $("add").hidden = !$("adder").hidden
   drawRows()
   drawSpeeds()
   drawTestPick()
@@ -694,18 +699,24 @@ async function speed() {
 
 $("check").onclick = () => { say(""); check() }
 $("speed").onclick = speed
-$("add").onclick = () => {
-  const box = $("adder")
-  box.hidden = !box.hidden
-  if (!box.hidden) $("addForm").replaceChildren(form(null, async (changed, id) => { box.hidden = true; if (changed) { await load(); await check(id) } }))
+function showAdd() {
+  $("add").hidden = true
+  $("adder").hidden = false
+  $("addForm").replaceChildren(form(null, async (changed) => {
+    $("addForm").replaceChildren()
+    $("adder").hidden = true
+    $("add").hidden = false
+    if (changed) await load() // add has already verified the key and fetched its models
+  }))
 }
+$("add").onclick = () => { say(""); showAdd() }
 dropdown($("tKey"))
 dropdown($("tModel"))
 $("tKey").onchange = drawTestPick
 $("tModel").onchange = () => { picked.apis = null; drawTest() }
 $("tGo").onclick = () => runTest()
 for (const b of document.querySelectorAll("[data-open]")) b.onclick = async () => { try { await api("open", { what: b.dataset.open }); say("已在浏览器里打开。") } catch (e) { say(e.message, "err") } }
-load().then(() => check())
+load().then(() => { if (last?.accounts.length && !last.busy) check() })
 </script>
 </body>
 </html>
