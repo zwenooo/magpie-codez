@@ -94,29 +94,27 @@ function body(req) {
   })
 }
 
-// The previous host can still hold the page port while Magpie upgrades.
-// Wait on that exact port, not a random one: the launcher and web proxy both
-// use it. Stay inside Magpie's 20 s plugin load deadline.
-const HANDOVER_MS = 12000
-async function bind(server, port, log, handoverMs) {
-  const deadline = performance.now() + handoverMs
+// Magpie drains the old host's requests in the background. There is no
+// reliable handover time. Keep one retry pending on the configured port;
+// neither the timer nor the server may keep a retiring host alive.
+async function bind(server, port, log, signal) {
   let retry = 100
   for (;;) {
+    signal?.throwIfAborted()
     try {
       server.listen(port, "127.0.0.1")
       await onceEvent(server, "listening")
       return
     } catch (err) {
-      const left = deadline - performance.now()
-      if (err.code !== "EADDRINUSE" || left <= 0) throw err
-      if (retry === 100) log(`127.0.0.1:${port} 正被占用，正在等待旧进程释放端口`)
-      await delay(Math.min(retry, left))
-      retry = Math.min(500, retry * 2)
+      if (err.code !== "EADDRINUSE") throw err
+      if (retry === 100) log(`127.0.0.1:${port} 被占用，面板将在后台持续尝试接管。若其他程序长期占用，请修改插件选项 port。`)
+      await delay(retry, undefined, { signal, ref: false })
+      retry = Math.min(2000, retry * 2)
     }
   }
 }
 
-export async function serve({ port, panel, log = (m) => console.error(`[codez] ${m}`), handoverMs = HANDOVER_MS }) {
+export async function serve({ port, panel, log = (m) => console.error(`[codez] ${m}`), signal }) {
   const token = crypto.randomBytes(24).toString("hex")
   const page = () => fs.readFileSync(path.join(HERE, "ui", "panel.html"), "utf8").replace("__CODEZ_TOKEN__", token)
   const icon = fs.readFileSync(path.join(HERE, "ui", "icon.png"))
@@ -180,7 +178,7 @@ export async function serve({ port, panel, log = (m) => console.error(`[codez] $
       return json(res, code, { error: String(e?.message ?? e) })
     }
   })
-  await bind(server, port, log, handoverMs)
+  await bind(server, port, log, signal)
   server.on("error", (e) => log(`CodeZ 面板服务 127.0.0.1:${port}：${e.message}`))
   log(`panel at http://127.0.0.1:${port}/`)
   server.unref?.()

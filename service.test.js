@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
+import { execFile } from "node:child_process"
 import { once } from "node:events"
+import { promisify } from "node:util"
 import net from "node:net"
 import { hostOK, originOK, serve } from "./service.js"
 
@@ -66,6 +68,22 @@ test("WebKit's opaque frame can load only this listener's icon and API; web can 
   expect(invalid.headers.get("content-security-policy")).not.toContain("evil.example")
 })
 
+test("a host can load models and exit while another host still owns the port", async () => {
+  // Keep our listener for the whole test. The child must not wait for it
+  // during initialization, or stay alive just to retry the panel bind.
+  const script = `
+    import { CodeZ } from "./index.js"
+    const input = { directory: "./fixtures/empty", client: {} }
+    const hooks = await CodeZ(input, { port: ${port} })
+    const config = {}
+    await hooks.config(config)
+    console.log(config.provider.codez.name)
+  `
+  const { stdout } = await promisify(execFile)(process.execPath, ["-e", script], { cwd: import.meta.dir, timeout: 3000 })
+  expect(stdout.trim()).toBe("CodeZ")
+  expect(server.listening).toBe(true)
+})
+
 test("an upgrade takes over the configured port only once the old host exits", async () => {
   const old = net.createServer().listen(0, "127.0.0.1")
   await once(old, "listening")
@@ -86,12 +104,23 @@ test("an upgrade takes over the configured port only once the old host exits", a
   }
 })
 
-test("a persistent conflict fails explicitly; no success log or second listener", async () => {
+test("a waiting host can stop without claiming the port or reporting success", async () => {
   const messages = []
-  await expect(serve({ port, panel, handoverMs: 120, log: (m) => messages.push(m) })).rejects.toMatchObject({ code: "EADDRINUSE" })
+  const controller = new AbortController()
+  const waiting = serve({ port, panel, signal: controller.signal, log: (m) => {
+    messages.push(m)
+    if (messages.length === 1) setTimeout(() => controller.abort(), 160)
+  } })
+  await expect(waiting).rejects.toMatchObject({ name: "AbortError" })
   expect(messages).toHaveLength(1)
   expect(messages[0]).not.toContain("panel at")
   expect(server.listening).toBe(true)
+})
+
+test("an invalid listener is not retried as a handover", async () => {
+  const messages = []
+  await expect(serve({ port: 65536, panel, log: (m) => messages.push(m) })).rejects.toThrow()
+  expect(messages).toHaveLength(0)
 })
 
 test("a save or add passes on only what it may change", async () => {

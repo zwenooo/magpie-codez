@@ -15,7 +15,8 @@
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   #adder .box { max-width: 540px; }
-  .say:empty { display: none; }
+  .say:empty, #connection:not([hidden]) + #say { display: none; }
+  [inert] { opacity: .6; }
   html, body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.5 var(--font); }
   main { padding: 20px 24px 40px; max-width: 1280px; }
   header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -125,6 +126,10 @@
     <button id="speed" hidden>线路测速</button>
     <button id="add" class="primary" hidden>添加密钥</button>
   </header>
+  <div id="connection" role="alert" class="say err" hidden>
+    <span id="connectionMessage"></span>
+    <button id="reload" class="link">重新加载面板</button>
+  </div>
   <div id="say" role="status" class="say muted"></div>
 
   <section id="adder" hidden>
@@ -321,14 +326,39 @@ function el(tag, cls, text) {
   return e
 }
 
+// Only a user-initiated refresh can replace the page. Never replay writes
+// or paid tests after losing a response during a host change.
+function disconnected(reason) {
+  $("connection").hidden = false
+  $("connectionMessage").textContent = reason
+  $("state").className = "chip warn"
+  $("state").textContent = "面板已断开"
+  $("at").textContent = ""
+  for (const section of document.querySelectorAll("[data-configured], #adder, #check, #speed, #add")) section.inert = true
+}
+
 async function api(path, body) {
-  const r = await fetch("api/" + path, body === undefined
+  if (!$("connection").hidden) throw new Error("请重新加载面板后再操作。")
+  const init = body === undefined
     ? { headers: { "X-CodeZ-Token": TOKEN } }
-    : { method: "POST", headers: { "X-CodeZ-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify(body) })
-  const j = await r.json().catch(() => ({}))
+    : { method: "POST", headers: { "X-CodeZ-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify(body) }
+  let r, j
+  try {
+    r = await fetch("api/" + path, init)
+    j = await r.json()
+  } catch {
+    const message = path === "status" || path === "check"
+      ? "无法连接 CodeZ 面板服务。如果刚升级了插件，请稍后重新加载。"
+      : "面板连接中断，未收到操作结果。请重新加载后核对，避免重复操作。"
+    disconnected(message)
+    throw new Error(message)
+  }
+  if (r.status === 403) disconnected("本页面已失效，请重新加载。")
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`)
   return j
 }
+
+$("reload").onclick = () => location.reload()
 
 function say(text, kind) {
   const s = $("say")
