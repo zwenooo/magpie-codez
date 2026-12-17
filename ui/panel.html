@@ -14,7 +14,6 @@
   :root.dark { color-scheme: dark; --bg: #1c1c1e; --card: #26262a; --fg: #ececf1; --muted: #a1a1aa; --faint: #71717a; --line: #3f3f46; --accent-soft: #1f3533; }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  #adder .box { max-width: 540px; }
   .say:empty, #connection:not([hidden]) + #say { display: none; }
   [inert] { opacity: .6; }
   html, body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.5 var(--font); }
@@ -55,7 +54,10 @@
   .tag { font-size: 11px; border: 1px solid var(--line); border-radius: 5px; padding: 0 6px; color: var(--muted); background: var(--card); }
   .tag.own { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   .tag.off { opacity: .45; text-decoration: line-through; }
-  .box { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .box, main:not(.first-key) #adder { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  #adder { max-width: 540px; }
+  .add-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .add-heading h2 { margin: 0; }
   .form { display: grid; grid-template-columns: max-content minmax(0, 420px); gap: 8px 12px; align-items: center; }
   .form label { color: var(--muted); }
   .form .hint { grid-column: 2; font-size: 12px; color: var(--muted); margin-top: -4px; }
@@ -110,15 +112,51 @@
   #tOut th:nth-child(1) { width: 110px; }
   #tOut th:nth-child(2) { width: 190px; }
   #tOut th:nth-child(3) { width: 130px; }
+  /* With no keys the panel is a setup screen, not an empty account list. */
+  main:not(.first-key) .setup-only { display: none; }
+  main.first-key {
+    display: flex; flex-direction: column; justify-content: center;
+    min-height: 100vh; max-width: 504px; margin: 0 auto; padding: 24px clamp(16px, 5vw, 28px);
+  }
+  .first-key header { flex-direction: column; gap: 6px; text-align: center; }
+  .first-key header img { width: 56px; height: 56px; margin-bottom: 4px; }
+  .first-key h1 { font-size: 23px; line-height: 1.35; }
+  .first-key header p { margin: 0; }
+  .first-key header :is(.grow, #state, #at), .first-key .add-heading h2 { display: none; }
+  .first-key .say { text-align: center; overflow-wrap: anywhere; }
+  .first-key #adder { margin-top: 28px; }
+  .first-key .add-heading { justify-content: space-between; }
+  .first-key .add-heading .link { font-size: 12px; padding: 0; }
+  .first-key .link:hover { text-decoration: underline; }
+  .first-key label { font-weight: 500; }
+  .setup-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .setup-form .field { min-width: 0; gap: 8px; }
+  .setup-form .dd { max-width: none; }
+  .setup-form .options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .setup-form :is(input, .dd, .dd-btn, .primary) { width: 100%; min-width: 0; height: 38px; }
+  .setup-form input { padding-inline: 12px; font-size: 14px; }
+  .setup-form .dd-btn { padding-inline: 12px 26px; }
+  .setup-form input:focus, .setup-form .dd-btn[aria-expanded="true"] {
+    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .setup-form .dd-menu { width: min(400px, 100vw - 32px); }
+  .setup-form .hint { font-size: 12px; color: var(--muted); margin-top: -12px; }
+  .setup-form .primary { margin-top: 6px; font-size: 14px; font-weight: 600; }
+  .setup-form .primary:hover:not(:disabled) { filter: brightness(1.08); }
+  .setup-form .primary:disabled { cursor: progress; }
+  @media (max-width: 479px) {
+    .setup-form .options { grid-template-columns: minmax(0, 1fr); }
+  }
   @keyframes pulse { 50% { opacity: .3; } }
   .running .dot { background: var(--amber); animation: pulse 1s ease-in-out infinite; }
 </style>
 </head>
 <body>
-<main>
+<main id="panel">
   <header>
     <img src="icon.png" alt="">
-    <h1>CodeZ</h1>
+    <h1><span class="setup-only">连接 </span>CodeZ</h1>
+    <p class="setup-only muted">添加 API 密钥后，Magpie 会自动获取可用模型。</p>
     <span id="state" class="chip"><span class="dot"></span><span>读取中…</span></span>
     <span class="grow"></span>
     <span id="at" class="faint"></span>
@@ -133,10 +171,12 @@
   <div id="say" role="status" class="say muted"></div>
 
   <section id="adder" hidden>
-    <div class="box">
-      <h2>添加密钥 <button class="link" data-open="keys">去 CodeZ 获取 API 密钥 ↗</button></h2>
-      <div id="addForm"></div>
+    <div class="add-heading">
+      <h2>添加密钥</h2>
+      <label class="setup-only" for="first-key">API 密钥</label>
+      <button class="link" data-open="keys">获取 API 密钥 ↗</button>
     </div>
+    <div id="addForm"></div>
   </section>
 
   <section data-configured hidden>
@@ -250,7 +290,14 @@ function dropdown(sel) {
     const below = window.innerHeight - r.bottom
     menu.style.top = ""
     menu.style.bottom = ""
-    if (below < 220 && r.top > below) menu.style.bottom = window.innerHeight - r.top + 4 + "px"
+    let needed = 220
+    if (wrap.closest(".setup-form")) {
+      // Keep the right-hand menu inside the viewport, even in a short window.
+      menu.style.left = Math.min(r.left, window.innerWidth - menu.offsetWidth - 12) + "px"
+      menu.style.maxHeight = Math.min(320, Math.max(r.top, below) - 12) + "px"
+      needed = menu.offsetHeight + 12
+    }
+    if (below < needed && r.top > below) menu.style.bottom = window.innerHeight - r.top + 4 + "px"
     else menu.style.top = r.bottom + 4 + "px"
   }
   const choose = (i) => {
@@ -291,8 +338,8 @@ function dropdown(sel) {
     window.addEventListener("scroll", close, true)
     window.addEventListener("resize", close)
   }
-  function close() {
-    if (menu.hidden) return
+  function close(event) {
+    if (menu.hidden || event?.target === menu) return
     menu.hidden = true
     btn.setAttribute("aria-expanded", "false")
     document.removeEventListener("mousedown", outside, true)
@@ -393,7 +440,8 @@ function stateOf(a) {
 
 // the form a key is added or changed in; a is the key changed, none for a new one
 function form(a, done) {
-  const f = el("div", "form")
+  const first = !a && !last.accounts.length
+  const f = el("div", first ? "setup-form" : "form")
   const name = el("input"); name.placeholder = "比如：Claude 分组、国模、Gemini"; name.value = a ? a.name : ""; name.maxLength = 40
   const key = el("input"); key.type = "password"; key.placeholder = a ? `不改就留空（现在是 ${a.key}）` : "sk-…"; key.autocomplete = "off"
   const sel = el("select")
@@ -408,25 +456,50 @@ function form(a, done) {
   const hint = el("div", "hint")
   const showHint = () => {
     custom.hidden = sel.value !== "custom"
+    // Preset descriptions remain in the menu during first-time setup.
+    hint.hidden = first && custom.hidden
     const b = last.bases.find((x) => x.value === sel.value)
     hint.textContent = sel.value === "custom" ? "填 /v1 那一级；只填域名会自动补 /v1。" : b ? b.hint : "这把密钥沿用旧版默认地址，请求发往" + host(last.fallback) + "。"
   }
-  sel.onchange = showHint
-  const addrBox = el("div", "row"); addrBox.append(dropdown(sel), custom)
   const only = el("select")
   for (const [v, label, tip] of ONLY) { const o = el("option", "", label); o.value = v; o.title = tip; only.append(o) }
   only.value = a ? a.only : ""
   const onlyHint = el("div", "hint")
-  const showOnly = () => { onlyHint.textContent = ONLY.find(([v]) => v === only.value)[2] }
+  const showOnly = () => {
+    onlyHint.textContent = ONLY.find(([v]) => v === only.value)[2]
+    onlyHint.hidden = first && !only.value
+  }
+  sel.onchange = showHint
   only.onchange = showOnly
-  showOnly()
-  const save = el("button", "primary", a ? "保存" : "添加")
-  const cancel = el("button", "", "取消")
-  const bar = el("div", "bar"); bar.append(save)
-  if (a || last.accounts.length) bar.append(cancel)
-  f.append(el("label", "", "名字"), name, el("label", "", "密钥"), key, el("label", "", "地址"), addrBox, hint, el("label", "", "接口"), dropdown(only), onlyHint, el("span"), bar)
   showHint()
-  cancel.onclick = () => done(false)
+  showOnly()
+  const save = el("button", "primary", first ? "添加密钥" : a ? "保存" : "添加")
+  if (first) {
+    key.id = "first-key"
+    key.placeholder = "粘贴以 sk- 开头的 API 密钥"
+    name.placeholder = "例如：日常开发"
+    custom.setAttribute("aria-label", "自定义地址")
+    const field = (title, id, control) => {
+      const group = el("div", "field")
+      const label = el("label", "", title)
+      label.htmlFor = id
+      const input = control.querySelector("button") || control
+      input.id = id
+      group.append(label, control)
+      return group
+    }
+    const nickname = field("名称", "first-name", name)
+    nickname.firstChild.append(el("span", "muted", "（选填）"))
+    const options = el("div", "options")
+    options.append(field("请求地址", "first-base", dropdown(sel)), field("接口", "first-api", dropdown(only)))
+    f.append(key, nickname, options, custom, hint, onlyHint, save)
+  } else {
+    const addrBox = el("div", "row"); addrBox.append(dropdown(sel), custom)
+    const cancel = el("button", "", "取消")
+    const bar = el("div", "bar"); bar.append(save, cancel)
+    f.append(el("label", "", "名字"), name, el("label", "", "密钥"), key, el("label", "", "地址"), addrBox, hint, el("label", "", "接口"), dropdown(only), onlyHint, el("span"), bar)
+    cancel.onclick = () => done(false)
+  }
   save.onclick = async () => {
     const body = { name: name.value }
     if (only.value !== (a ? a.only : "")) body.only = only.value
@@ -695,6 +768,7 @@ function draw(s) {
   last = s
   const st = $("state")
   const A = s.accounts
+  $("panel").classList.toggle("first-key", !A.length)
   const okN = A.filter((a) => a.check?.status === 200).length
   const badN = A.filter((a) => a.check && a.check.status !== 200).length
   st.className = "chip " + (s.busy ? "warn" : badN ? "bad" : okN ? "ok" : "")
