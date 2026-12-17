@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-codez",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Add and manage API keys in the CodeZ sidebar panel. Each key supplies its group's models to Magpie. Compare routes and test model APIs in the same panel.",
   "keywords": [
     "magpie",
