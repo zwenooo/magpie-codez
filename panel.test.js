@@ -79,6 +79,9 @@ describe("asking CodeZ", () => {
     expect(r.models[0]).toMatchObject({ id: "gemini-4-neon", family: "Gemini", uses: "gemini" })
     expect(r.models[0].also).toEqual(["chat", "responses", "messages"])
     expect(r.models[1]).toMatchObject({ uses: "messages", also: ["chat"] })
+    // an image model CodeZ lists is drawn with, at /images
+    const drawn = await list(async () => json(200, { data: [{ id: "gpt-image-2", supported_endpoint_types: ["image-generation", "openai"] }] }), "https://api.codezsy.com/v1", "sk-a1111", "responses")
+    expect(drawn.models[0]).toMatchObject({ id: "gpt-image-2", uses: "images", also: [] })
     const bad = await list(async () => json(401, { error: { message: "无效的令牌" } }), "https://x/v1", "k")
     expect(bad).toMatchObject({ status: 401, error: "无效的令牌" })
     const down = await list(async () => { throw Object.assign(new Error("x"), { cause: { code: "ECONNREFUSED" } }) }, "https://x/v1", "k")

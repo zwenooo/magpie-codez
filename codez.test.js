@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { apisOf, BASE, BASES, baseOf, createPlugin, familyOf, geminiURL, normalBase, onlyOf, summary, openAIModel, readsImages, rowsOf } from "./codez.js"
+import { apisOf, BASE, BASES, baseOf, createPlugin, familyOf, geminiURL, imageModel, normalBase, onlyOf, summary, openAIModel, readsImages, rowsOf } from "./codez.js"
 import * as entry from "./index.js"
 import { readFileSync } from "node:fs"
 import manifest from "./package.json" with { type: "json" }
@@ -159,6 +159,32 @@ describe("where a key's requests go", () => {
     expect(rows["gpt-6.2-sol"].api.url).toBe("https://api-s.codezsy.com/v1")
     await p.auth.usage(async () => auth)
     expect(seen.map((x) => x.url)).toEqual(["https://api-s.codezsy.com/v1/models", "https://api-s.codezsy.com/v1/models"])
+  })
+})
+
+describe("image models", () => {
+  // as CodeZ's /v1/models answered for a gpt group key on 2026-12-18
+  const IMAGES = {
+    data: [
+      { id: "gpt-image-2", supported_endpoint_types: ["image-generation", "openai"] },
+      { id: "gpt-6.3-astra", supported_endpoint_types: ["openai-response", "openai-response-compact", "anthropic", "openai", "gemini", "openai-alpha-search"] },
+    ],
+  }
+
+  test("are on chat's package alone, whatever a key is kept to, and give images alone", () => {
+    for (const only of ["", "gpt-responses", "responses"]) {
+      expect(apisOf("gpt-image-2", ["image-generation", "openai"], only)).toEqual({ npm: "@ai-sdk/openai-compatible", also: [] })
+      const rows = rowsOf(IMAGES, BASE, only)
+      expect(rows["gpt-image-2"].api.npm).toBe("@ai-sdk/openai-compatible")
+      expect(rows["gpt-image-2"].also).toBeUndefined()
+      expect(rows["gpt-image-2"].capabilities).toMatchObject({ toolcall: false, reasoning: false, attachment: true, input: { text: true, image: true }, output: { text: false, image: true } })
+      // a chat model beside it is as it was
+      expect(rows["gpt-6.3-astra"].capabilities.output).toEqual({ text: true })
+      expect(rows["gpt-6.3-astra"].api.npm).toBe("@ai-sdk/openai")
+    }
+    // named for images but not listed as one: a chat model, as before
+    expect(imageModel(["openai"])).toBe(false)
+    expect(imageModel(undefined)).toBe(false)
   })
 })
 

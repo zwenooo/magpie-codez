@@ -11,7 +11,7 @@
 
 import fs from "node:fs"
 import path from "node:path"
-import { apisOf, BASE, BASES, baseOf, familyOf, geminiURL, ID, normalBase, ONLY, onlyOf } from "./codez.js"
+import { apisOf, BASE, BASES, baseOf, familyOf, geminiURL, ID, imageModel, normalBase, ONLY, onlyOf } from "./codez.js"
 
 const CUSTOM = "custom"
 const TIMEOUT = 60000
@@ -112,7 +112,9 @@ export async function list(fetchImpl, base, key, only = "", timeout = 15000) {
   const models = body.data.map((m) => {
     const types = Array.isArray(m.supported_endpoint_types) ? m.supported_endpoint_types.filter((t) => typeof t === "string") : []
     const { npm, also } = apisOf(m.id, types, only)
-    return { id: m.id, family: familyOf(m.id), types, uses: API_OF[npm], also: also.map((x) => API_OF[x]) }
+    // an image model is drawn with at /images, not asked on chat
+    const uses = imageModel(types) ? "images" : API_OF[npm]
+    return { id: m.id, family: familyOf(m.id), types, uses, also: also.map((x) => API_OF[x]) }
   })
   return { status: res.status, ms, models }
 }

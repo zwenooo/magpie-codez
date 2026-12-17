@@ -127,9 +127,19 @@ export function geminiModel(id) {
   return last(id).startsWith("gemini")
 }
 
+// imageModel is whether CodeZ lists a model as drawing on its images API
+// (new-api marks gpt-image, dall-e, flux, imagen… image-generation; a chat
+// model that also draws isn't).
+export function imageModel(types) {
+  return Array.isArray(types) && types.includes("image-generation")
+}
+
 // apisOf is the API a model is asked on, then the others it is served on,
-// by a key kept to Responses as only says (ONLY).
+// by a key kept to Responses as only says (ONLY). An image model is on
+// chat's package: magpie draws with a plugin's model only on that one, at
+// the base's /images, which no key's Responses limit is about.
 export function apisOf(id, types, only = "") {
+  if (imageModel(types)) return { npm: CHAT, also: [] }
   if (only === "responses" || (only === "gpt-responses" && openAIModel(id))) return { npm: RESPONSES, also: [] }
   types = Array.isArray(types) ? types : []
   const own = openAIModel(id) ? RESPONSES : claudeModel(id) ? MESSAGES : geminiModel(id) && types.includes("gemini") ? GEMINI : CHAT
@@ -152,7 +162,11 @@ export function readsImages(id) {
 // console shows it.
 export function row(id, types, base = BASE, only = "") {
   const { npm, also } = apisOf(id, types, only)
-  const image = readsImages(id)
+  // an image model gives images alone (magpie draws with it, as Codex's
+  // image tool asks, and never offers it to chat with); it edits the
+  // images it is given
+  const draws = imageModel(types)
+  const image = draws || readsImages(id)
   return {
     id,
     name: id,
@@ -162,12 +176,12 @@ export function row(id, types, base = BASE, only = "") {
     options: {},
     limit: { context: 0, output: 0 },
     capabilities: {
-      temperature: true,
-      reasoning: true,
+      temperature: !draws,
+      reasoning: !draws,
       attachment: image,
-      toolcall: true,
+      toolcall: !draws,
       input: { text: true, image },
-      output: { text: true },
+      output: draws ? { text: false, image: true } : { text: true },
     },
     variants: {},
     ...(also.length ? { also } : {}),

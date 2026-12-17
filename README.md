@@ -18,6 +18,10 @@
   - Gemini 模型：CodeZ 列表里标了 `gemini` 的，走 Gemini 原生接口
     （generateContent），发到 CodeZ 的 `/v1beta`（和 `/v1` 同一级）。Gemini CLI
     的请求按 Gemini 的格式发过去，不再经过 Chat 转换（0.4.3 起）；
+  - 生图模型（CodeZ 列表里标了 `image-generation` 的，如 `gpt-image-2`）只用来画图，
+    走 CodeZ 的 `/v1/images`。Codex 的生图工具用当前这个供应商的
+    生图模型画（0.7.3 起；之前声明成 Responses，magpie 认不出，Codex 会报“Codex's
+    provider has no matching image model”）。密钥的“只走 Responses”不影响生图模型；
   - 其他模型走 Chat completions。
 
   CodeZ 列表里标出的其他接口写进 `also`：客户端用那些接口发来的流式请求原样转发，

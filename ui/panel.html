@@ -226,11 +226,11 @@
 "use strict"
 const TOKEN = "__CODEZ_TOKEN__"
 const $ = (id) => document.getElementById(id)
-const API_NAMES = { chat: "Chat", responses: "Responses", messages: "Messages", gemini: "Gemini" }
+const API_NAMES = { chat: "Chat", responses: "Responses", messages: "Messages", gemini: "Gemini", images: "生图" }
 const API_TIPS = { chat: "OpenAI Chat Completions（/v1/chat/completions）", responses: "OpenAI Responses（/v1/responses），Codex 用", messages: "Anthropic Messages（/v1/messages），Claude Code 用", gemini: "Gemini generateContent（/v1beta），Gemini CLI 用" }
 const TYPE_API = { openai: "chat", "openai-response": "responses", anthropic: "messages", gemini: "gemini" }
 // CodeZ's other endpoint types, as the panel names them
-const TYPE_NAMES = { "openai-alpha-search": "联网搜索" }
+const TYPE_NAMES = { "openai-alpha-search": "联网搜索", "image-generation": "生图" }
 // whether a key is kept to Responses, as the form offers it
 const ONLY = [
   ["", "自动", "每个模型走自己的默认接口，它支持的其他接口发来的请求原样转发。"],
@@ -538,7 +538,12 @@ function modelsTable(a) {
     const types = el("span", "tags")
     for (const ty of m.types) { const tg = el("span", "tag", TYPE_API[ty] ? API_NAMES[TYPE_API[ty]] : TYPE_NAMES[ty] || ty); tg.title = ty; types.append(tg) }
     const uses = el("span", "tags")
-    for (const ap of ["chat", "responses", "messages", "gemini"]) {
+    if (m.uses === "images") {
+      const tg = el("span", "tag own", API_NAMES.images)
+      tg.title = "magpie 用 CodeZ 的生图接口（/v1/images）画图，Codex 的生图工具也走它"
+      uses.append(tg)
+    }
+    for (const ap of m.uses === "images" ? [] : ["chat", "responses", "messages", "gemini"]) {
       const on = ap === m.uses || m.also.includes(ap)
       const tg = el("span", "tag" + (ap === m.uses ? " own" : on ? "" : " off"), API_NAMES[ap])
       tg.title = ap === m.uses ? "默认走这个接口" : on ? "这个接口发来的请求原样转发" : kept(a, m) ? "这把密钥限制了接口，发来的请求由 magpie 转成 Responses" : "CodeZ 没标这个接口"
