@@ -11,6 +11,9 @@
 - 模型列表来自每把密钥自己的 `/v1/models`：一把密钥属于 CodeZ 的一个分组，
   只列这个分组能用的模型。多把密钥（比如 gpt 分组、国模分组、gemini 分组）
   都归在同一个 CodeZ 供应商下，请求会发给列着这个模型的那把。
+- 对话模型的文本、图片和音频输入能力按这把密钥的 `/v1/models` 返回的 `modalities.input`
+  或 `input_modalities` 声明。旧列表沿用模型系列判断图片能力。使用 Responses 发送音频时，
+  在 `input_audio` 部分的 `audio_url` 填写音频的 Base64 数据 URL。附件入口由客户端提供。
 - 每个模型走哪个接口：
   - GPT、Codex、o 系列走 Responses。CodeZ 原生支持，它的模型列表里却只标了
     `openai`（Chat）；

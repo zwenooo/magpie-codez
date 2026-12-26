@@ -92,6 +92,29 @@ describe("the plugin's hooks", () => {
     expect(seen).toEqual([{ url: `${BASE}/models`, auth: "Bearer sk-one" }])
   })
 
+  test("the model hook uses each key's declared inputs without changing its API", async () => {
+    const id = "gpt-6.3-astra"
+    const { f } = fakeFetch(() => json(200, { data: [
+      { id, modalities: { input: ["text", "image", "audio"] } },
+      { id: "speech-reader", input_modalities: ["text", "audio"] },
+      { id: "gpt-text", modalities: { input: ["text"] }, input_modalities: ["text", "audio"] },
+      { id: "gpt-image-2", supported_endpoint_types: ["image-generation"], input_modalities: ["text", "audio"] },
+      { id: "gpt-old", modalities: { input: "audio" } },
+    ] }))
+    const p = createPlugin({ fetchImpl: f })
+    const auth = { type: "api", key: "sk-one", metadata: { only: "gpt-responses" } }
+    const models = await p.provider.models({}, { auth })
+    expect(models[id].api.npm).toBe("@ai-sdk/openai")
+    expect(models[id].also).toBeUndefined()
+    expect(models[id].capabilities.input).toEqual({ text: true, image: true, audio: true })
+    expect(models["speech-reader"].capabilities).toMatchObject({ attachment: true, input: { text: true, image: false, audio: true } })
+    expect(models["gpt-text"].capabilities.attachment).toBe(false)
+    expect(models["gpt-text"].capabilities.input).toEqual({ text: true, image: false })
+    for (const name of ["gpt-image-2", "gpt-old"]) {
+      expect(models[name].capabilities.input).toEqual({ text: true, image: true })
+    }
+  })
+
   test("a refused key marks the account; a failure keeps the list it had", async () => {
     const was = { models: { old: {} } }
     const auth = { auth: { type: "api", key: "sk-x" } }

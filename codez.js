@@ -151,8 +151,7 @@ export function apisOf(id, types, only = "") {
   return { npm: own, also: also.filter((x) => x !== own) }
 }
 
-// Image input for the families known to read images; any other model is
-// sent text only, so it is never sent what it can't read.
+// Older model lists have no explicit input capabilities.
 export function readsImages(id) {
   return claudeModel(id) || openAIModel(id) || geminiModel(id)
 }
@@ -160,13 +159,17 @@ export function readsImages(id) {
 // row is a model as OpenCode's provider list has it, the shape magpie's
 // plugin host reads from a models hook. Its name is its id, as CodeZ's
 // console shows it.
-export function row(id, types, base = BASE, only = "") {
+export function row(id, types, base = BASE, only = "", inputs) {
   const { npm, also } = apisOf(id, types, only)
   // an image model gives images alone (magpie draws with it, as Codex's
   // image tool asks, and never offers it to chat with); it edits the
   // images it is given
   const draws = imageModel(types)
-  const image = draws || readsImages(id)
+  const declared = !draws && Array.isArray(inputs) && inputs.some((kind) => ["text", "image", "audio"].includes(kind))
+  const input = declared
+    ? { text: inputs.includes("text"), image: inputs.includes("image") }
+    : { text: true, image: draws || readsImages(id) }
+  if (declared && inputs.includes("audio")) input.audio = true
   return {
     id,
     name: id,
@@ -178,9 +181,9 @@ export function row(id, types, base = BASE, only = "") {
     capabilities: {
       temperature: !draws,
       reasoning: !draws,
-      attachment: image,
+      attachment: input.image || input.audio === true,
       toolcall: !draws,
-      input: { text: true, image },
+      input,
       output: draws ? { text: false, image: true } : { text: true },
     },
     variants: {},
@@ -195,7 +198,8 @@ export function rowsOf(body, base = BASE, only = "") {
   const out = {}
   for (const m of body.data) {
     if (typeof m?.id !== "string" || !m.id) return null
-    out[m.id] = row(m.id, m.supported_endpoint_types, base, only)
+    const inputs = m.modalities?.input ?? m.input_modalities
+    out[m.id] = row(m.id, m.supported_endpoint_types, base, only, inputs)
   }
   return out
 }
