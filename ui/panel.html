@@ -216,8 +216,8 @@
       <div class="test-form">
         <label class="field"><span>密钥</span><select id="tKey"></select></label>
         <label class="field"><span>模型</span><select id="tModel"></select></label>
-        <div class="field"><span>接口（默认勾 CodeZ 标了的）</span><div class="pills" id="tApis"></div></div>
-        <button id="tGo" class="primary">开始测试</button>
+        <div class="field"><span>接口（可多选）</span><div class="pills" id="tApis"></div></div>
+        <button id="tGo" class="primary" disabled>开始测试</button>
       </div>
       <div class="test-info" id="tInfo"></div>
       <div id="tOut"></div>
@@ -667,7 +667,13 @@ function modelsTable(a) {
       uses.append(tg)
     }
     const go = el("button", "small", "测试")
-    go.onclick = (e) => { e.stopPropagation(); runTest(a.id, m.id) }
+    go.onclick = (e) => {
+      e.stopPropagation()
+      if (running.size) return
+      $("tKey").value = a.id
+      drawTestPick(m.id)
+      $("tKey").closest(".box").scrollIntoView({ behavior: "smooth", block: "nearest" })
+    }
     const td = (x) => { const d = el("td"); d.append(x); return d }
     tr.append(td(el("span", "mono", m.id)), td(types), td(uses), td(go))
     t.append(tr)
@@ -800,7 +806,8 @@ function drawSpeeds() {
 // the model test: which key, model and APIs, and each API's result for
 // the key and model it was asked of (id \0 model → api → result)
 const APIS = ["chat", "responses", "messages", "gemini"]
-const picked = { apis: null } // the APIs ticked; null: those CodeZ lists
+const picked = new Set()
+let testTarget = null
 const results = new Map()
 const running = new Set()
 
@@ -809,9 +816,9 @@ const pickedAccount = () => last.accounts.find((x) => x.id === $("tKey").value)
 const pickedModel = () => pickedAccount()?.check?.models?.find((x) => x.id === $("tModel").value)
 const listedOn = (m) => APIS.filter((ap) => m?.types.some((ty) => TYPE_API[ty] === ap))
 
-function drawTestPick() {
+function drawTestPick(model = $("tModel").value) {
   const k = $("tKey"), m = $("tModel")
-  const keep = k.value, keepM = m.value
+  const keep = k.value
   k.replaceChildren()
   for (const a of last.accounts) { const o = el("option", "", who(a)); o.value = a.id; o.dataset.sub = a.key; o.title = host(a.base); k.append(o) }
   if (keep && last.accounts.some((a) => a.id === keep)) k.value = keep
@@ -819,18 +826,21 @@ function drawTestPick() {
   m.replaceChildren()
   for (const x of a?.check?.models || []) { const o = el("option", "", x.id); o.value = x.id; m.append(o) }
   if (!m.options.length) { const o = el("option", "", a && !a.check ? "先检查这把密钥" : "没有模型"); o.value = ""; m.append(o) }
-  if (keepM && [...m.options].some((o) => o.value === keepM)) m.value = keepM
-  if (m.value !== keepM) picked.apis = null
+  if (model && [...m.options].some((o) => o.value === model)) m.value = model
   drawTest()
 }
 
 function chosenAPIs() {
-  const listed = listedOn(pickedModel())
-  return picked.apis ?? (listed.length ? listed : APIS)
+  return APIS.filter((api) => picked.has(api))
 }
 
 function drawTest() {
   const a = pickedAccount(), m = pickedModel()
+  const target = keyOf()
+  if (target !== testTarget) {
+    picked.clear()
+    testTarget = target
+  }
   const on = chosenAPIs()
   // the API pills
   const pills = $("tApis")
@@ -843,9 +853,8 @@ function drawTest() {
     cb.type = "checkbox"
     cb.checked = on.includes(ap)
     cb.onchange = () => {
-      const cur = new Set(chosenAPIs())
-      cb.checked ? cur.add(ap) : cur.delete(ap)
-      picked.apis = APIS.filter((x) => cur.has(x))
+      if (cb.checked) picked.add(ap)
+      else picked.delete(ap)
       drawTest()
     }
     lb.append(cb, document.createTextNode(API_NAMES[ap]))
@@ -854,7 +863,7 @@ function drawTest() {
   }
   const busy = running.size > 0
   $("tGo").disabled = busy || !m || !on.length
-  $("tGo").textContent = busy ? "测试中…" : on.length ? `测试 ${on.length} 个接口` : "至少勾一个接口"
+  $("tGo").textContent = busy ? "测试中…" : on.length ? `测试 ${on.length} 个接口` : "开始测试"
   $("tKey").disabled = $("tModel").disabled = busy
   syncDropdown($("tKey"))
   syncDropdown($("tModel"))
@@ -870,7 +879,7 @@ function drawTest() {
   }
   // a row for each API ticked: not yet asked, being asked, or its result
   const out = $("tOut")
-  if (!m) { out.replaceChildren(); return }
+  if (!m || !on.length) { out.replaceChildren(); return }
   const got = results.get(keyOf()) || {}
   const t = el("table", "inner")
   const h = el("tr")
@@ -899,13 +908,11 @@ function drawTest() {
 
 // runTest asks each ticked API on a request of its own, so each row fills
 // in as its answer comes
-async function runTest(id, model) {
-  if (id && id !== $("tKey").value) { $("tKey").value = id; drawTestPick() }
-  if (model && model !== $("tModel").value) { $("tModel").value = model; picked.apis = null }
+async function runTest() {
   const key = keyOf()
   const acct = $("tKey").value, mdl = $("tModel").value
   const apis = chosenAPIs()
-  if (!mdl || !apis.length) return
+  if (running.size || !mdl || !apis.length || key !== testTarget) return
   $("tKey").closest(".box").scrollIntoView({ behavior: "smooth", block: "nearest" })
   const got = results.get(key) || {}
   results.set(key, got)
@@ -997,9 +1004,9 @@ function showAdd() {
 $("add").onclick = () => { say(""); showAdd() }
 dropdown($("tKey"))
 dropdown($("tModel"))
-$("tKey").onchange = drawTestPick
-$("tModel").onchange = () => { picked.apis = null; drawTest() }
-$("tGo").onclick = () => runTest()
+$("tKey").onchange = () => drawTestPick()
+$("tModel").onchange = drawTest
+$("tGo").onclick = runTest
 for (const b of document.querySelectorAll("[data-open]")) b.onclick = async () => { try { await api("open", { what: b.dataset.open }); say("已在浏览器里打开。") } catch (e) { say(e.message, "err") } }
 load().then(() => { if (last?.accounts.length && !last.busy) check() })
 </script>
