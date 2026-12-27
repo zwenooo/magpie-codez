@@ -14,7 +14,7 @@
 
 - Magpie 的全局、当前项目和 Codex 专属有效记忆。
 - Codex 的 `memories/MEMORY.md` 项目偏好与知识条目，以及手动添加的记忆笔记。
-- Claude Code、ReClaude、ForClaude 在用户主目录和当前项目的 `memory` 目录下保存的 Markdown 文件。共享目录只读一次。
+- Claude Code 在用户主目录和当前项目的 `memory` 目录下保存的 Markdown 文件。共享目录只读一次。
 
 检索采用本地关键词匹配，过滤重复内容和常见凭据格式。每次最多加入 8 条、合计约 2.8 KB，记忆缓存最长 30 秒。关闭后停止附加新片段。需要支持请求钩子及会话、来源、工作目录标识的 Magpie 版本。
 
