@@ -10,9 +10,11 @@
 // loaded again with what changed.
 
 import fs from "node:fs"
+import { createHash } from "node:crypto"
 import path from "node:path"
 import { Memory } from "./memory.js"
-import { apisOf, BASE, BASES, baseOf, familyOf, geminiURL, ID, imageModel, normalBase, ONLY, onlyOf } from "./codez.js"
+import { APIS, apisOf, BASE, BASES, baseOf, canChat, declaredAPIs, familyOf, forcedAPI, geminiURL, ID, imageModel, normalBase, ONLY, onlyOf, SDK } from "./codez.js"
+export { APIS, TYPE_API } from "./codez.js"
 
 const CUSTOM = "custom"
 const TIMEOUT = 60000
@@ -78,18 +80,19 @@ export function authWith(auth, { key, base, customBase, name, only } = {}) {
     else delete md.name
   }
   if (only !== undefined) {
+    if (only !== md.only) delete md.verifiedModel
     if (only === "") delete md.only
     else if (ONLY.includes(only)) md.only = only
     else return { error: "没有这个接口选项" }
   }
+  if (auth && (out.key !== auth.key || baseOf({ metadata: md }) !== baseOf(auth))) delete md.verifiedModel
   if (Object.keys(md).length) out.metadata = md
   else delete out.metadata
   return { auth: out }
 }
 
-// list asks base for the models key lists, each with the APIs magpie uses
-// it on when the key is kept to only: {status, ms, models, error}.
-export async function list(fetchImpl, base, key, only = "", timeout = 15000) {
+// Report the same per-model choice as the provider hook.
+export async function list(fetchImpl, base, key, only = "", timeout = 15000, verifiedModel) {
   const t0 = performance.now()
   let res
   try {
@@ -112,19 +115,70 @@ export async function list(fetchImpl, base, key, only = "", timeout = 15000) {
   }
   const models = body.data.map((m) => {
     const types = Array.isArray(m.supported_endpoint_types) ? m.supported_endpoint_types.filter((t) => typeof t === "string") : []
-    const { npm, also } = apisOf(m.id, types, only)
+    const { npm, also } = apisOf(m.id, types, only, verifiedModel)
     // an image model is drawn with at /images, not asked on chat
     const uses = imageModel(types) ? "images" : API_OF[npm]
-    return { id: m.id, family: familyOf(m.id), types, uses, also: also.map((x) => API_OF[x]) }
+    const forced = forcedAPI(m.id, types, only, verifiedModel)
+    return { id: m.id, family: familyOf(m.id), types, uses, forced, also: also.map((x) => API_OF[x]) }
   })
   return { status: res.status, ms, models }
 }
 
 // the API each AI SDK package of a model's row is, as the panel names it
-const API_OF = { "@ai-sdk/openai-compatible": "chat", "@ai-sdk/openai": "responses", "@ai-sdk/anthropic": "messages", "@ai-sdk/google": "gemini" }
-// the API each of CodeZ's supported_endpoint_types is
-export const TYPE_API = { openai: "chat", "openai-response": "responses", anthropic: "messages", gemini: "gemini" }
-export const APIS = ["chat", "responses", "messages", "gemini"]
+const API_OF = Object.fromEntries(APIS.map((api) => [SDK[api], api]))
+
+// Every probe is bound to the precise credential and address, including an
+// unsaved draft. Only a successful unlisted model needs persisted evidence.
+function detectionKey(auth) {
+  return createHash("sha256").update(JSON.stringify([baseOf(auth), auth.key])).digest("hex")
+}
+
+function chatModels(models) {
+  return models.filter((m) => canChat(m.id, m.types))
+}
+
+function protocols(models, tested = [], auth) {
+  const choices = []
+  const chats = chatModels(models)
+  for (const api of APIS) {
+    const result = tested.find((x) => x.api === api)
+    if (result && !result.ok) continue
+    const value = "use-" + api
+    const verified = result?.model ?? (onlyOf(auth) === value ? auth.metadata.verifiedModel : undefined)
+    const eligible = chats.filter((m) => forcedAPI(m.id, m.types, value, verified))
+    if (!eligible.length) continue
+    choices.push({ value, count: eligible.length })
+    if (api === "responses") {
+      const gpt = chats.filter((m) => m.family === "GPT")
+      if (gpt.length && gpt.length < eligible.length && gpt.every((m) => eligible.includes(m))) {
+        choices.push({ value: "gpt-responses", count: gpt.length })
+      }
+    }
+  }
+  return { choices, total: chats.length, tested }
+}
+
+async function detect(fetchImpl, auth, models) {
+  const chats = chatModels(models)
+  if (!chats.length) return []
+  const families = { responses: "GPT", messages: "Claude", gemini: "Gemini" }
+  return Promise.all(APIS.map(async (api) => {
+    const listed = chats.filter((m) => declaredAPIs(m.id, m.types).includes(api))
+    const candidates = listed.length ? listed : chats
+    const preferred = candidates.find((m) => api === "chat" ? m.family !== "Claude" : m.family === families[api])
+    const model = preferred ?? candidates[0]
+    const { ok, status, ms } = await tryAPI(fetchImpl, api, baseOf(auth), auth.key, model.id, 15000, true)
+    return { api, model: model.id, ok, status, ms }
+  }))
+}
+
+function validReply(api, body) {
+  if (!body || body.error || body.status === "failed") return false
+  if (api === "responses") return Array.isArray(body.output)
+  if (api === "messages") return Array.isArray(body.content)
+  if (api === "gemini") return Array.isArray(body.candidates)
+  return Array.isArray(body.choices)
+}
 
 function reason(e) {
   if (e?.name === "TimeoutError" || e?.name === "AbortError") return "超时"
@@ -161,7 +215,7 @@ export function probe(api, base, key, model) {
 }
 
 // tryAPI asks model on api once: {api, status, ms, ok, error, text}.
-export async function tryAPI(fetchImpl, api, base, key, model, timeout = TIMEOUT) {
+export async function tryAPI(fetchImpl, api, base, key, model, timeout = TIMEOUT, verify = false) {
   const p = probe(api, base, key, model)
   if (!p) return { api, ok: false, status: 0, ms: 0, error: "没有这个接口" }
   const t0 = performance.now()
@@ -178,6 +232,7 @@ export async function tryAPI(fetchImpl, api, base, key, model, timeout = TIMEOUT
     body = JSON.parse(raw)
   } catch {}
   if (!res.ok) return { api, ok: false, status: res.status, ms, error: (errorOf(body) || raw || `HTTP ${res.status}`).slice(0, 400) }
+  if (verify && !validReply(api, body)) return { api, ok: false, status: res.status, ms, error: "响应格式不匹配" }
   return { api, ok: true, status: res.status, ms, text: textOf(api, body).slice(0, 80) }
 }
 
@@ -216,6 +271,7 @@ export class Panel {
     this.fetch = fetchImpl
     this.log = log
     this.checks = new Map() // account id → {at, base, status, ms, models, error}
+    this.detections = new Map()
     this.speeds = null // {at, rows: [{id, base, label, status, ms, error}]}
     this.events = []
     this.memory = new Memory(configDir, (msg) => this.note(msg))
@@ -247,6 +303,7 @@ export class Panel {
       const md = auth.metadata ?? {}
       const base = baseOf(auth)
       const c = this.checks.get(id)
+      const checked = c && c.key === auth.key && c.base === base && c.only === onlyOf(auth)
       return {
         id,
         first: i === 0,
@@ -256,7 +313,8 @@ export class Panel {
         only: onlyOf(auth),
         choice: md.base === CUSTOM ? CUSTOM : BASES.some((b) => b.value === md.base) ? md.base : md.base ? CUSTOM : "",
         customBase: md.base === CUSTOM ? (normalBase(md.customBase) ?? "") : "",
-        check: c && c.key === auth.key && c.base === base && c.only === onlyOf(auth) ? { at: c.at, status: c.status, ms: c.ms, invalidList: c.invalidList, error: c.error, models: c.models } : null,
+        protocols: checked && c.models ? protocols(c.models, this.tested(auth), auth) : null,
+        check: checked ? { at: c.at, status: c.status, ms: c.ms, invalidList: c.invalidList, error: c.error, models: c.models } : null,
       }
     })
     // which address each key goes to now, not when it was timed
@@ -287,10 +345,31 @@ export class Panel {
       list_.map(async ({ id, auth }) => {
         const base = baseOf(auth)
         const only = onlyOf(auth)
-        const r = await list(this.fetch, base, auth.key, only)
+        const r = await list(this.fetch, base, auth.key, only, 15000, auth.metadata?.verifiedModel)
         this.checks.set(id, { at: Date.now(), key: auth.key, base, only, ...r })
       }),
     )
+  }
+
+  tested(auth) {
+    const entry = this.detections.get(detectionKey(auth))
+    return entry && Date.now() - entry.at < 10 * 60 * 1000 ? entry.results : []
+  }
+
+  async protocols(id, change, probe) {
+    const current = id ? this.find(id).auth : null
+    const { auth, error } = authWith(current, change)
+    if (error) throw Object.assign(new Error(error), { code: 400 })
+    const { models, error: failure } = await list(this.fetch, baseOf(auth), auth.key)
+    if (!models) throw Object.assign(new Error(failure?.replaceAll(auth.key, "…") || "无法获取模型列表"), { code: 502 })
+    const key = detectionKey(auth)
+    if (probe) {
+      const results = await detect(this.fetch, auth, models)
+      if (this.detections.size >= 32) this.detections.delete(this.detections.keys().next().value)
+      this.detections.set(key, { results, at: Date.now() })
+    }
+    const same = current && key === detectionKey(current)
+    return protocols(models, this.tested(auth), same ? current : null)
   }
 
   // speed asks each of CodeZ's addresses (and a key's own typed one) for
@@ -354,13 +433,30 @@ export class Panel {
     if (r.error) throw Object.assign(new Error(r.error), { code: 400 })
     const next = r.auth
     const moved = !auth || next.key !== auth.key || baseOf(next) !== baseOf(auth)
-    if (moved) {
-      const c = await list(this.fetch, baseOf(next), next.key, onlyOf(next))
+    const only = onlyOf(next)
+    const selected = only.startsWith("use-") || (only === "gpt-responses" && onlyOf(auth) !== only)
+    const validate = selected && (moved || change.only !== undefined)
+    const tested = this.tested(next)
+    const hit = validate && tested.find((x) => x.ok && "use-" + x.api === only)
+    if (hit) next.metadata.verifiedModel = hit.model
+    let checked
+    if (moved || validate) {
+      const c = await list(this.fetch, baseOf(next), next.key, only, 15000, next.metadata?.verifiedModel)
       if (c.status === 401 || c.status === 403) throw Object.assign(new Error(`CodeZ 拒绝了这把密钥（HTTP ${c.status}）：${c.error}`), { code: 400 })
       if (c.status !== 200) throw Object.assign(new Error(`${baseOf(next)} 没有列出模型（${c.status ? "HTTP " + c.status : c.error}），没有保存`), { code: 502 })
-      this.checks.set(id, { at: Date.now(), key: next.key, base: baseOf(next), only: onlyOf(next), ...c })
+      if (validate && !protocols(c.models, tested, next).choices.some((x) => x.value === only)) {
+        throw Object.assign(new Error("当前密钥未检测到所选协议，请重新检测或选择自动"), { code: 400 })
+      }
+      if (hit && c.models.some((m) => m.id === hit.model && declaredAPIs(m.id, m.types).includes(hit.api))) {
+        delete next.metadata.verifiedModel
+      }
+      checked = { at: Date.now(), key: next.key, base: baseOf(next), only, ...c }
+    }
+    if (auth && detectionKey(this.find(id).auth) !== detectionKey(auth)) {
+      throw Object.assign(new Error("密钥或地址已变更，请重新打开编辑"), { code: 409 })
     }
     await this.client.auth.set({ path: { id }, body: next })
+    if (checked) this.checks.set(id, checked)
     this.registered = true
     this.note(`${did} ${nameOf(next) || id}（${tail(next.key)} · ${new URL(baseOf(next)).host}）`)
     return { id }

@@ -68,6 +68,10 @@
   .form label { color: var(--muted); }
   .form .hint { grid-column: 2; font-size: 12px; color: var(--muted); margin-top: -4px; }
   .form .bar { grid-column: 2; display: flex; gap: 8px; }
+  .protocol-picker { display: flex; gap: 8px; align-items: center; min-width: 0; }
+  .protocol-picker .dd { flex: 1; min-width: 0; }
+  .protocol-picker .dd-menu { max-height: min(280px, 45vh); overflow-y: auto; }
+  .protocol-status { white-space: normal; overflow-wrap: anywhere; }
   .inner { width: 100%; margin-top: 6px; }
   .inner td, .inner th { padding: 5px 8px; }
   .fast { color: var(--green); font-weight: 600; }
@@ -138,7 +142,7 @@
   .setup-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .setup-form .field { min-width: 0; gap: 8px; }
   .setup-form .dd { max-width: none; }
-  .setup-form .options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .setup-form .options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .setup-form :is(input, .dd, .dd-btn, .primary) { width: 100%; min-width: 0; height: 38px; }
   .setup-form input { padding-inline: 12px; font-size: 14px; }
   .setup-form .dd-btn { padding-inline: 12px 26px; }
@@ -150,9 +154,6 @@
   .setup-form .primary { margin-top: 6px; font-size: 14px; font-weight: 600; }
   .setup-form .primary:hover:not(:disabled) { filter: brightness(1.08); }
   .setup-form .primary:disabled { cursor: progress; }
-  @media (max-width: 479px) {
-    .setup-form .options { grid-template-columns: minmax(0, 1fr); }
-  }
   @keyframes pulse { 50% { opacity: .3; } }
   .running .dot { background: var(--amber); animation: pulse 1s ease-in-out infinite; }
 </style>
@@ -240,12 +241,12 @@ const API_TIPS = { chat: "OpenAI Chat Completions（/v1/chat/completions）", re
 const TYPE_API = { openai: "chat", "openai-response": "responses", anthropic: "messages", gemini: "gemini" }
 // CodeZ's other endpoint types, as the panel names them
 const TYPE_NAMES = { "openai-alpha-search": "联网搜索", "image-generation": "生图" }
-// whether a key is kept to Responses, as the form offers it
-const ONLY = [
-  ["", "自动", "每个模型走自己的默认接口，它支持的其他接口发来的请求原样转发。"],
-  ["gpt-responses", "GPT 只走 Responses", "这把密钥的 GPT、Codex、o 系列只用 Responses：用 Chat 或 Messages 发来的请求由 magpie 转成 Responses。其他模型不变。"],
-  ["responses", "全部模型只走 Responses", "这把密钥的所有模型（包括 Claude、Gemini）都只用 Responses，其他接口发来的请求由 magpie 转换；Claude、Gemini 会失去自己的原生接口。"],
-]
+function protocolLabel(value) {
+  if (!value) return "自动"
+  if (value === "gpt-responses") return "GPT 只走 Responses"
+  if (value === "responses") return "全部模型只走 Responses"
+  return API_NAMES[value.slice(4)]
+}
 const open = new Set()
 let last = null
 let editing = null // account id being edited
@@ -470,19 +471,107 @@ function form(a, done) {
     const b = last.bases.find((x) => x.value === sel.value)
     hint.textContent = sel.value === "custom" ? "填 /v1 那一级；只填域名会自动补 /v1。" : b ? b.hint : "这把密钥沿用旧版默认地址，请求发往" + host(last.fallback) + "。"
   }
-  const only = el("select")
-  for (const [v, label, tip] of ONLY) { const o = el("option", "", label); o.value = v; o.title = tip; only.append(o) }
-  only.value = a ? a.only : ""
-  const onlyHint = el("div", "hint")
-  const showOnly = () => {
-    onlyHint.textContent = ONLY.find(([v]) => v === only.value)[2]
-    onlyHint.hidden = first && !only.value
-  }
-  sel.onchange = showHint
-  only.onchange = showOnly
-  showHint()
-  showOnly()
   const save = el("button", "primary", first ? "添加密钥" : a ? "保存" : "添加")
+  const only = el("select")
+  const picker = el("div", "protocol-picker")
+  const detect = el("button", "small", "实测协议（计费）")
+  const lookup = el("button", "small", "读取协议")
+  detect.title = "最多 4 次计费请求"
+  const onlyHint = el("div", "hint protocol-status")
+  const report = (text) => {
+    onlyHint.hidden = !text
+    onlyHint.textContent = text
+  }
+  const draft = () => {
+    const fields = {}
+    if (key.value.trim() || !a) fields.key = key.value.trim()
+    if (sel.value) fields.base = sel.value
+    if (sel.value === "custom") fields.customBase = custom.value.trim()
+    return fields
+  }
+  function renderProtocols(data, current) {
+    only._dd?.close()
+    only.replaceChildren(new Option("自动", ""))
+    for (const { value, count } of data?.choices || []) {
+      const option = new Option(protocolLabel(value), value)
+      option.dataset.sub = count + "/" + data.total
+      only.append(option)
+    }
+    if (current && ![...only.options].some((o) => o.value === current)) {
+      const saved = new Option(protocolLabel(current), current)
+      saved.dataset.sub = "已保存"
+      only.append(saved)
+    }
+    only.value = current
+    syncDropdown(only)
+    lookup.hidden = sel.value !== "custom" || !!data
+    lookup.disabled = (!a && !key.value.trim()) || !custom.value.trim()
+    detect.disabled = (!a && !key.value.trim()) || (sel.value === "custom" && !custom.value.trim()) || data?.total === 0
+    if (data?.tested.length) {
+      const passed = data.tested.filter((x) => x.ok).map((x) => API_NAMES[x.api])
+      report(passed.length ? "实测可用 · " + passed.join("、") : "暂无通过实测的协议")
+      onlyHint.title = data.tested.map((x) => API_NAMES[x.api] + " · " + x.model + " · " + (x.ok ? "可用" : x.status ? "未通过 HTTP " + x.status : "连接失败")).join("\n")
+    } else {
+      onlyHint.title = ""
+      report(data && !data.choices.length ? (data.total ? "模型列表未标注协议" : "没有可用的对话模型") : "")
+    }
+  }
+  let generation = 0
+  let probed = false
+  let pending
+  async function readProtocols(probe) {
+    clearTimeout(pending)
+    const version = ++generation
+    const current = only.value
+    const fields = draft()
+    lookup.disabled = true
+    detect.disabled = true
+    save.disabled = true
+    only.disabled = true
+    syncDropdown(only)
+    report(probe ? "正在实测协议…" : "正在读取协议…")
+    try {
+      const data = await api("protocols", { id: a?.id, ...fields, probe })
+      if (version !== generation) return
+      if (a && !fields.key && (fields.base || "") === a.choice && (fields.customBase || "") === a.customBase) {
+        a.protocols = data
+      }
+      probed = probe
+      const keep = data.choices.some((x) => x.value === current) || (current === a?.only && !probe)
+      renderProtocols(data, keep ? current : "")
+    } catch (err) {
+      if (version !== generation) return
+      lookup.disabled = false
+      detect.disabled = false
+      report(err.message)
+    } finally {
+      if (version === generation) {
+        save.disabled = false
+        only.disabled = false
+        syncDropdown(only)
+      }
+    }
+  }
+  function changed() {
+    clearTimeout(pending)
+    probed = false
+    generation++
+    only.disabled = false
+    save.disabled = false
+    renderProtocols(null, "")
+    if (detect.disabled) return
+    if (sel.value !== "custom") {
+      pending = setTimeout(() => { if (f.isConnected) readProtocols(false) }, 400)
+    }
+  }
+  lookup.onclick = () => readProtocols(false)
+  key.oninput = custom.oninput = changed
+  sel.onchange = () => { showHint(); changed() }
+  detect.onclick = () => readProtocols(true)
+  picker.append(dropdown(only), lookup, detect)
+  showHint()
+  renderProtocols(a?.protocols, a?.only || "")
+  if (a && (!a.protocols || a.protocols.tested.length)) readProtocols(false)
   if (first) {
     key.id = "first-key"
     key.placeholder = "粘贴以 sk- 开头的 API 密钥"
@@ -500,20 +589,21 @@ function form(a, done) {
     const nickname = field("名称", "first-name", name)
     nickname.firstChild.append(el("span", "muted", "（选填）"))
     const options = el("div", "options")
-    options.append(field("请求地址", "first-base", dropdown(sel)), field("接口", "first-api", dropdown(only)))
+    options.append(field("请求地址", "first-base", dropdown(sel)), field("接口", "first-api", picker))
     f.append(key, nickname, options, custom, hint, onlyHint, save)
   } else {
     const addrBox = el("div", "row"); addrBox.append(dropdown(sel), custom)
     const cancel = el("button", "", "取消")
     const bar = el("div", "bar"); bar.append(save, cancel)
-    f.append(el("label", "", "名字"), name, el("label", "", "密钥"), key, el("label", "", "地址"), addrBox, hint, el("label", "", "接口"), dropdown(only), onlyHint, el("span"), bar)
+    f.append(el("label", "", "名字"), name, el("label", "", "密钥"), key, el("label", "", "地址"), addrBox, hint, el("label", "", "接口"), picker, onlyHint, el("span"), bar)
     cancel.onclick = () => done(false)
   }
   save.onclick = async () => {
-    const body = { name: name.value }
-    if (only.value !== (a ? a.only : "")) body.only = only.value
-    if (key.value.trim() || !a) body.key = key.value
-    if (sel.value !== "" ) { body.base = sel.value; if (sel.value === "custom") body.customBase = custom.value }
+    clearTimeout(pending)
+    generation++
+    f.inert = true
+    const body = { ...draft(), name: name.value }
+    if (only.value !== (a ? a.only : "") || (only.value.startsWith("use-") && probed)) body.only = only.value
     save.disabled = true
     say(body.key !== undefined || body.base !== undefined ? "正在用新的密钥 / 地址向 CodeZ 要模型列表，确认能用再保存…" : "正在保存…")
     try {
@@ -522,15 +612,13 @@ function form(a, done) {
       done(true, r.id)
     } catch (e) {
       say(e.message, "err")
+      f.inert = false
       save.disabled = false
     }
   }
   setTimeout(() => (a ? name : key).focus(), 0)
   return f
 }
-
-// kept is whether a keeps m to Responses
-const kept = (a, m) => a.only === "responses" || (a.only === "gpt-responses" && m.family === "GPT")
 
 function modelsTable(a) {
   const c = a.check
@@ -555,7 +643,7 @@ function modelsTable(a) {
     for (const ap of m.uses === "images" ? [] : ["chat", "responses", "messages", "gemini"]) {
       const on = ap === m.uses || m.also.includes(ap)
       const tg = el("span", "tag" + (ap === m.uses ? " own" : on ? "" : " off"), API_NAMES[ap])
-      tg.title = ap === m.uses ? "默认走这个接口" : on ? "这个接口发来的请求原样转发" : kept(a, m) ? "这把密钥限制了接口，发来的请求由 magpie 转成 Responses" : "CodeZ 没标这个接口"
+      tg.title = ap === m.uses ? "默认走这个接口" : on ? "这个接口发来的请求原样转发" : m.forced ? "由 Magpie 转成 " + API_NAMES[m.forced] : "CodeZ 没标这个接口"
       uses.append(tg)
     }
     const go = el("button", "small", "测试")
@@ -620,7 +708,7 @@ function drawRows() {
     const td = (x) => { const d = el("td"); d.append(typeof x === "string" ? document.createTextNode(x) : x); return d }
     const nm = el("span", "cell")
     nm.append(el("span", a.name ? "" : "faint", who(a)))
-    if (a.only) { const o = ONLY.find(([v]) => v === a.only); const tg = el("span", "tag own", o[1]); tg.title = o[2]; nm.append(tg) }
+    if (a.only) nm.append(el("span", "tag own", protocolLabel(a.only)))
     const addr = el("span", "", host(a.base)); if (!a.choice) addr.title = "未指定地址，默认发往这里"
     const fam = a.check?.models ? families(a.check.models) || "没有模型" : "—"
     tr.append(td(nm), td(el("span", "mono", a.key)), td(addr), td(el("span", "muted", fam)), td(stateOf(a)), td(accountActions(a)))
@@ -773,7 +861,7 @@ function drawTest() {
     const tr = el("tr")
     const name = el("span", "tip", API_NAMES[ap])
     name.title = API_TIPS[ap]
-    const use = m.uses === ap ? "默认走这个接口" : m.also.includes(ap) ? "客户端用它时原样转发" : kept(a, m) ? "不用（这把密钥只走 Responses）" : "不用（CodeZ 没标）"
+    const use = m.uses === ap ? "默认走这个接口" : m.also.includes(ap) ? "客户端用它时原样转发" : m.forced ? "转成 " + API_NAMES[m.forced] : "不用（CodeZ 没标）"
     const td = (c, cls) => { const d = el("td", cls || ""); d.append(typeof c === "string" ? document.createTextNode(c) : c); return d }
     let res, said
     if (running.has(keyOf() + "\0" + ap)) { res = cell("running", "测试中…"); said = el("span", "faint", "") }

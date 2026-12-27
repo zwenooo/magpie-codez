@@ -3,6 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { accountsIn, authWith, freshID, list, Panel, probe, tail, tryAPI } from "./panel.js"
+import { createPlugin } from "./codez.js"
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 
@@ -101,6 +102,115 @@ describe("asking CodeZ", () => {
     expect(ok).toMatchObject({ api: "messages", ok: true, status: 200, text: "ok" })
     const no = await tryAPI(async () => json(503, { error: { message: "当前分组上游负载已饱和" } }), "gemini", "https://x/v1", "k", "m")
     expect(no).toMatchObject({ ok: false, status: 503, error: "当前分组上游负载已饱和" })
+  })
+})
+
+describe("protocol discovery", () => {
+  const auth = { type: "api", key: "sk-a1111" }
+  const names = (result) => result.choices.map((x) => x.value)
+
+  test("only advertised chat APIs appear on a free check and a draft stays separate", async () => {
+    const { panel, seen, read } = world({ codez: auth })
+    await panel.check()
+    expect(panel.status().accounts[0].protocols).toMatchObject({ total: 2, choices: [
+      { value: "use-chat", count: 2 }, { value: "use-responses", count: 1 },
+      { value: "use-messages", count: 2 }, { value: "use-gemini", count: 1 },
+    ] })
+    expect(seen).toHaveLength(1)
+    panel.fetch = async (u, init) => {
+      expect(u).toBe("https://new.example/v1/models")
+      expect(init.headers.authorization).toBe("Bearer sk-b2222")
+      return json(200, { data: [
+        { id: "deepseek-v3", supported_endpoint_types: ["openai", "openai-alpha-search"] },
+        { id: "gpt-image-2", supported_endpoint_types: ["image-generation", "gemini"] },
+      ] })
+    }
+    const draft = await panel.protocols("codez", { key: "sk-b2222", base: "custom", customBase: "https://new.example" }, false)
+    expect(names(draft)).toEqual(["use-chat"])
+    expect(draft.total).toBe(1)
+    expect(read().codez).toEqual(auth)
+    expect(panel.status().accounts[0].protocols.choices).toHaveLength(4)
+  })
+
+  test("every forced API is reflected by the provider, and unsupported models keep their routes", async () => {
+    const { panel, read } = world({ codez: auth })
+    const provider = createPlugin({ fetchImpl: panel.fetch }).provider
+    for (const [api, npm] of [["chat", "openai-compatible"], ["messages", "anthropic"], ["responses", "openai"], ["gemini", "google"]]) {
+      await panel.save("codez", { only: "use-" + api })
+      const rows = await provider.models({}, { auth: read().codez })
+      expect(rows["gemini-4-neon"].api.npm).toBe("@ai-sdk/" + npm)
+      expect(rows["gemini-4-neon"].also).toBeUndefined()
+      expect(panel.status().accounts[0].check.models[0]).toMatchObject({ forced: api, uses: api, also: [] })
+      if (api === "gemini" || api === "responses") {
+        expect(rows["claude-opus-5-5"].api.npm).toBe("@ai-sdk/anthropic")
+        expect(rows["claude-opus-5-5"].also).toEqual(["@ai-sdk/openai-compatible"])
+      }
+    }
+    await panel.save("codez", { only: "" })
+    expect(read().codez).toEqual(auth)
+  })
+
+  test("a real probe checks protocol shape, rejects stale choices and only enables the tested unlisted model", async () => {
+    const { panel, read } = world({ codez: auth })
+    const models = { data: [
+      { id: "gpt-a", supported_endpoint_types: ["openai", "anthropic"] },
+      { id: "gemini-b", supported_endpoint_types: ["openai"] },
+    ] }
+    const asked = []
+    panel.fetch = async (url, init) => {
+      if (url.endsWith("/models")) return json(200, models)
+      asked.push(url)
+      if (url.endsWith("/messages")) return json(200, { error: { message: "rejected" } })
+      if (url.endsWith("/responses")) return json(200, { output: [{ type: "message" }] })
+      if (url.endsWith(":generateContent")) return json(404, {})
+      return json(200, { choices: [{ message: { content: "ok" } }] })
+    }
+    const result = await panel.protocols("codez", {}, true)
+    expect(asked).toHaveLength(4)
+    expect(asked.some((u) => u.endsWith("/v1beta/models/gemini-b:generateContent"))).toBe(true)
+    expect(names(result)).toEqual(["use-chat", "use-responses"])
+    expect(result.tested.filter((r) => r.ok).map((r) => r.api)).toEqual(["chat", "responses"])
+    await expect(panel.save("codez", { only: "use-messages" })).rejects.toThrow("未检测到")
+    await expect(panel.save("codez", { only: "use-responses", key: "sk-b2222" })).rejects.toThrow("未检测到")
+    await expect(panel.save("codez", { only: "use-responses", base: "https://api-s.codezsy.com/v1" })).rejects.toThrow("未检测到")
+    expect(read().codez).toEqual(auth)
+    await panel.save("codez", { only: "use-responses" })
+    expect(read().codez.metadata.verifiedModel).toBe("gpt-a")
+    const rows = await createPlugin({ fetchImpl: panel.fetch }).provider.models({}, { auth: read().codez })
+    expect(rows["gpt-a"].also).toBeUndefined()
+    expect(rows["gemini-b"].api.npm).toBe("@ai-sdk/openai-compatible")
+    await panel.save("codez", { only: "" })
+    expect(read().codez).toEqual(auth)
+  })
+
+  test("mixed keys retain the distinct GPT restriction when another family supports Responses", async () => {
+    const { panel } = world({ codez: auth })
+    panel.fetch = async () => json(200, { data: [
+      { id: "gpt-a", supported_endpoint_types: ["openai-response"] },
+      { id: "claude-b", supported_endpoint_types: ["anthropic", "openai-response"] },
+    ] })
+    const { choices } = await panel.protocols("codez", {}, false)
+    expect(choices).toEqual([
+      { value: "use-responses", count: 2 },
+      { value: "gpt-responses", count: 1 },
+      { value: "use-messages", count: 1 },
+    ])
+    await panel.save("codez", { only: "gpt-responses" })
+    expect(panel.status().accounts[0].check.models.map((m) => m.uses)).toEqual(["responses", "messages"])
+  })
+
+  test("no chat model means no billable requests or forced options", async () => {
+    const { panel } = world({ codez: auth })
+    const urls = []
+    panel.fetch = async (url) => {
+      urls.push(url)
+      return json(200, { data: [
+        { id: "gpt-image-2", supported_endpoint_types: ["image-generation", "openai"] },
+        { id: "text-embedding-3", supported_endpoint_types: ["openai"] },
+      ] })
+    }
+    expect(await panel.protocols("codez", {}, true)).toEqual({ choices: [], tested: [], total: 0 })
+    expect(urls).toHaveLength(1)
   })
 })
 

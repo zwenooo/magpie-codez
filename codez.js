@@ -19,10 +19,8 @@
 // addresses or one typed. The address is kept in the account's metadata;
 // an account signed in before there was a choice has none and goes to BASE.
 //
-// Which APIs a key's models are said to be served on can be narrowed to
-// Responses, set in the panel and kept in the account's metadata too
-// (onlyOf): magpie then translates a chat request for one to Responses
-// instead of relaying it as it was sent.
+// The panel can select a target API for a key's compatible models.
+// Declaring just that API asks Magpie to translate other client protocols.
 
 export const ID = "codez"
 export const BASE = "https://api.codezsy.com/v1"
@@ -73,9 +71,11 @@ export function baseOf(auth) {
   return (chosen && normalBase(chosen)) || BASE
 }
 
-// ONLY are the ways a key's models can be kept to the Responses API: its
-// GPT, Codex and o-series models alone, or every model it lists.
-export const ONLY = ["gpt-responses", "responses"]
+// Prior versions forced Responses even for models without endpoint metadata.
+// New choices apply only to models declaring the API or verified by a probe.
+export const TYPE_API = { openai: "chat", "openai-response": "responses", anthropic: "messages", gemini: "gemini" }
+export const APIS = Object.values(TYPE_API)
+export const ONLY = ["gpt-responses", "responses", ...APIS.map((api) => "use-" + api)]
 
 // onlyOf is the one an account was set to, "" for none.
 export function onlyOf(auth) {
@@ -91,7 +91,24 @@ const MESSAGES = "@ai-sdk/anthropic"
 const GEMINI = "@ai-sdk/google"
 
 // the AI SDK package of each API CodeZ names
-const BY_TYPE = { openai: CHAT, "openai-response": RESPONSES, anthropic: MESSAGES, gemini: GEMINI }
+export const SDK = { chat: CHAT, responses: RESPONSES, messages: MESSAGES, gemini: GEMINI }
+
+export function canChat(id, types) {
+  return !imageModel(types) && !/(?:^|[-_/])(embeddings?|rerank|whisper|tts|dall-e|gpt-image|imagen|sora|veo)(?:[-_.0-9]|$)/i.test(id)
+}
+
+export function declaredAPIs(id, types) {
+  if (!canChat(id, types) || !Array.isArray(types)) return []
+  return APIS.filter((api) => types.some((type) => TYPE_API[type] === api))
+}
+
+export function forcedAPI(id, types, only, verifiedModel) {
+  if (imageModel(types)) return ""
+  if (only === "responses" || (only === "gpt-responses" && openAIModel(id))) return "responses"
+  if (!only?.startsWith("use-") || !canChat(id, types)) return ""
+  const api = only.slice(4)
+  return APIS.includes(api) && (id === verifiedModel || declaredAPIs(id, types).includes(api)) ? api : ""
+}
 
 // geminiURL is where CodeZ takes a request magpie sent under base for
 // Google's Gemini API: new-api serves it at /v1beta beside /v1, and
@@ -135,17 +152,18 @@ export function imageModel(types) {
 }
 
 // apisOf is the API a model is asked on, then the others it is served on,
-// by a key kept to Responses as only says (ONLY). An image model is on
+// subject to the account's selected protocol. An image model is on
 // chat's package: magpie draws with a plugin's model only on that one, at
 // the base's /images, which no key's Responses limit is about.
-export function apisOf(id, types, only = "") {
+export function apisOf(id, types, only = "", verifiedModel) {
   if (imageModel(types)) return { npm: CHAT, also: [] }
-  if (only === "responses" || (only === "gpt-responses" && openAIModel(id))) return { npm: RESPONSES, also: [] }
+  const forced = forcedAPI(id, types, only, verifiedModel)
+  if (forced) return { npm: SDK[forced], also: [] }
   types = Array.isArray(types) ? types : []
   const own = openAIModel(id) ? RESPONSES : claudeModel(id) ? MESSAGES : geminiModel(id) && types.includes("gemini") ? GEMINI : CHAT
   const also = [CHAT]
   for (const t of types) {
-    const npm = BY_TYPE[t]
+    const npm = SDK[TYPE_API[t]]
     if (npm && !also.includes(npm)) also.push(npm)
   }
   return { npm: own, also: also.filter((x) => x !== own) }
@@ -159,8 +177,8 @@ export function readsImages(id) {
 // row is a model as OpenCode's provider list has it, the shape magpie's
 // plugin host reads from a models hook. Its name is its id, as CodeZ's
 // console shows it.
-export function row(id, types, base = BASE, only = "", inputs) {
-  const { npm, also } = apisOf(id, types, only)
+export function row(id, types, base = BASE, only = "", inputs, verifiedModel) {
+  const { npm, also } = apisOf(id, types, only, verifiedModel)
   // an image model gives images alone (magpie draws with it, as Codex's
   // image tool asks, and never offers it to chat with); it edits the
   // images it is given
@@ -193,13 +211,13 @@ export function row(id, types, base = BASE, only = "", inputs) {
 
 // rowsOf is the model list of CodeZ's /v1/models answer, null when the
 // answer is no list.
-export function rowsOf(body, base = BASE, only = "") {
+export function rowsOf(body, base = BASE, only = "", verifiedModel) {
   if (!Array.isArray(body?.data)) return null
   const out = {}
   for (const m of body.data) {
     if (typeof m?.id !== "string" || !m.id) return null
     const inputs = m.modalities?.input ?? m.input_modalities
-    out[m.id] = row(m.id, m.supported_endpoint_types, base, only, inputs)
+    out[m.id] = row(m.id, m.supported_endpoint_types, base, only, inputs, verifiedModel)
   }
   return out
 }
@@ -329,7 +347,7 @@ export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => 
         } catch {
           throw new Error("CodeZ sent no model list")
         }
-        const rows = rowsOf(body, baseOf(auth), onlyOf(auth))
+        const rows = rowsOf(body, baseOf(auth), onlyOf(auth), auth.metadata?.verifiedModel)
         if (!rows) throw new Error("CodeZ sent no model list")
         return rows
       },

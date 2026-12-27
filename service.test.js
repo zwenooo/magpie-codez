@@ -17,6 +17,10 @@ function freePort() {
 const calls = []
 const panel = {
   memory: { setEnabled: (enabled) => calls.push(["memory", enabled]) },
+  protocols: async (id, draft, probe) => {
+    calls.push(["protocols", id, draft, probe])
+    return { choices: [{ value: "use-chat", count: 1 }], total: 1, tested: [] }
+  },
   status: () => ({ accounts: [{ id: "codez", key: "…1111" }], events: [] }),
   check: async (id) => calls.push(["check", id]),
   speed: async () => (calls.push(["speed"]), { rows: [] }),
@@ -67,6 +71,16 @@ test("WebKit's opaque frame can load only this listener's icon and API; web can 
   const invalid = await fetch(base + "/", { headers: { Host: "evil.example:" + port } })
   expect(invalid.status).toBe(403)
   expect(invalid.headers.get("content-security-policy")).not.toContain("evil.example")
+})
+
+test("protocol discovery is free unless the authenticated panel explicitly requests probes", async () => {
+  const denied = await fetch(base + "/api/protocols", { method: "POST", body: JSON.stringify({ probe: true }) })
+  expect(denied.status).toBe(403)
+  for (const probe of [false, "true", true]) {
+    const result = await post("protocols", { id: "codez", base: "b", key: "draft", verifiedModel: "ignored", probe })
+    expect((await result.json()).choices).toEqual([{ value: "use-chat", count: 1 }])
+    expect(calls.at(-1)).toEqual(["protocols", "codez", { key: "draft", base: "b" }, probe === true])
+  }
 })
 
 test("the memory switch requires panel authorization and passes just the boolean", async () => {

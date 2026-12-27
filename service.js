@@ -161,6 +161,10 @@ export async function serve({ port, panel, log = (m) => console.error(`[codez] $
           return json(res, 200, await once("测速", () => panel.speed()))
         case "/api/test":
           return json(res, 200, await panel.test(b.id, b.model, Array.isArray(b.apis) ? b.apis : undefined))
+        case "/api/protocols": {
+          const read = () => panel.protocols(b.id, pick(b), b.probe === true)
+          return json(res, 200, b.probe === true ? await once("检测协议", read) : await read())
+        }
         case "/api/save":
           return json(res, 200, await panel.save(b.id, pick(b)))
         case "/api/add":
