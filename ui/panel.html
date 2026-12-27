@@ -249,7 +249,7 @@ const ONLY = [
 const open = new Set()
 let last = null
 let editing = null // account id being edited
-let sure = null // account id whose delete asks once more
+let cancelDelete = null // dismiss the one active confirmation without rebuilding an edit form
 
 // the theme magpie's page handed over in the address
 try {
@@ -567,7 +567,52 @@ function modelsTable(a) {
   return t
 }
 
+function accountActions(a) {
+  const acts = el("span", "acts")
+  acts.onclick = (e) => e.stopPropagation()
+  const edit = el("button", "small", "编辑")
+  edit.onclick = () => {
+    open.delete(a.id)
+    editing = editing === a.id ? null : a.id
+    drawRows()
+  }
+  const del = el("button", "small danger", "删除")
+  del.title = "从 magpie 里删掉这把密钥（CodeZ 上的令牌不受影响）"
+  del.onclick = () => {
+    cancelDelete?.()
+    const confirm = el("button", "small danger sure", "确认删除")
+    confirm.title = del.title
+    const cancel = el("button", "small", "取消")
+    const dismiss = () => {
+      clearTimeout(timer)
+      acts.replaceChildren(edit, del)
+      cancelDelete = null
+    }
+    const timer = setTimeout(dismiss, 5000)
+    cancelDelete = dismiss
+    cancel.onclick = dismiss
+    confirm.onclick = async () => {
+      dismiss()
+      edit.disabled = del.disabled = true
+      try {
+        await api("remove", { id: a.id })
+        open.delete(a.id)
+        if (editing === a.id) editing = null
+        say(`已删除 ${who(a)}。`, "good")
+        await load()
+      } catch (err) {
+        edit.disabled = del.disabled = false
+        say(err.message, "err")
+      }
+    }
+    acts.replaceChildren(confirm, cancel)
+  }
+  acts.append(edit, del)
+  return acts
+}
+
 function drawRows() {
+  cancelDelete?.()
   const body = $("rows")
   body.replaceChildren()
   for (const a of last.accounts) {
@@ -578,30 +623,23 @@ function drawRows() {
     if (a.only) { const o = ONLY.find(([v]) => v === a.only); const tg = el("span", "tag own", o[1]); tg.title = o[2]; nm.append(tg) }
     const addr = el("span", "", host(a.base)); if (!a.choice) addr.title = "未指定地址，默认发往这里"
     const fam = a.check?.models ? families(a.check.models) || "没有模型" : "—"
-    const acts = el("span", "acts")
-    const ed = el("button", "small", "编辑")
-    ed.onclick = (e) => { e.stopPropagation(); editing = editing === a.id ? null : a.id; sure = null; open.add(a.id); drawRows() }
-    const del = el("button", "small danger" + (sure === a.id ? " sure" : ""), sure === a.id ? "确认删除" : "删除")
-    del.title = "从 magpie 里删掉这把密钥（CodeZ 上的令牌不受影响）"
-    del.onclick = async (e) => {
-      e.stopPropagation()
-      if (sure !== a.id) { sure = a.id; drawRows(); setTimeout(() => { if (sure === a.id) { sure = null; drawRows() } }, 5000); return }
-      sure = null
-      try { await api("remove", { id: a.id }); say(`已删除 ${who(a)}。`, "good"); await load() } catch (er) { say(er.message, "err") }
+    tr.append(td(nm), td(el("span", "mono", a.key)), td(addr), td(el("span", "muted", fam)), td(stateOf(a)), td(accountActions(a)))
+    tr.onclick = () => {
+      if (editing === a.id) editing = null
+      else if (!open.delete(a.id)) open.add(a.id)
+      drawRows()
     }
-    acts.append(ed, del)
-    tr.append(td(nm), td(el("span", "mono", a.key)), td(addr), td(el("span", "muted", fam)), td(stateOf(a)), td(acts))
-    tr.onclick = () => { open.has(a.id) ? open.delete(a.id) : open.add(a.id); if (!open.has(a.id) && editing === a.id) editing = null; drawRows() }
     body.append(tr)
-    if (open.has(a.id)) {
+    if (editing === a.id || open.has(a.id)) {
       const d = el("tr", "detail")
       const cellTd = el("td"); cellTd.colSpan = 6
       if (editing === a.id) {
-        const box = el("div", "box"); box.style.marginBottom = "10px"
+        const box = el("div", "box")
         box.append(el("h2", "", "编辑 " + who(a)), form(a, async (changed) => { editing = null; if (changed) { await load(); await check(a.id) } else drawRows() }))
         cellTd.append(box)
+      } else {
+        cellTd.append(modelsTable(a))
       }
-      cellTd.append(modelsTable(a))
       d.append(cellTd)
       body.append(d)
     }
