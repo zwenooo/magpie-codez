@@ -839,6 +839,9 @@ function drawTest() {
   const target = keyOf()
   if (target !== testTarget) {
     picked.clear()
+    if (m && APIS.includes(m.uses)) {
+      picked.add(m.family === "GPT" ? "responses" : m.uses)
+    }
     testTarget = target
   }
   const on = chosenAPIs()
