@@ -71,7 +71,11 @@
   .protocol-picker { display: flex; gap: 8px; align-items: center; min-width: 0; }
   .protocol-picker .dd { flex: 1; min-width: 0; }
   .protocol-picker .dd-menu { max-height: min(280px, 45vh); overflow-y: auto; }
-  .protocol-status { white-space: normal; overflow-wrap: anywhere; }
+  .protocol-picker .dd-text { flex: 1; }
+  .protocol-picker .dd-line { align-items: center; }
+  .protocol-picker .dd-sub { font-family: inherit; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+  .protocol-picker .cell { margin-left: auto; flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .protocol-status { display: flex; flex-wrap: wrap; gap: 4px 14px; white-space: normal; overflow-wrap: anywhere; }
   .inner { width: 100%; margin-top: 6px; }
   .inner td, .inner th { padding: 5px 8px; }
   .fast { color: var(--green); font-weight: 600; }
@@ -282,10 +286,16 @@ function dropdown(sel) {
   wrap.append(sel, btn, menu)
   let active = -1
   const opts = () => [...sel.options]
+  const appendDetails = (target, option) => {
+    if (option?.dataset.sub) target.append(el("span", "dd-sub", option.dataset.sub))
+    if (option?.dataset.ms !== undefined) {
+      target.append(cell("ok", option.dataset.ms + " ms", "实测模型 · " + option.dataset.model))
+    }
+  }
   const sync = () => {
     const o = sel.selectedOptions[0]
     btn.replaceChildren(el("span", "dd-main", o ? o.textContent : ""))
-    if (o?.dataset.sub) btn.append(el("span", "dd-sub", o.dataset.sub))
+    appendDetails(btn, o)
     btn.disabled = sel.disabled || !opts().some((x) => x.value !== "")
     if (btn.disabled) close()
   }
@@ -330,7 +340,7 @@ function dropdown(sel) {
       const text = el("div", "dd-text")
       const line = el("div", "dd-line")
       line.append(el("span", "dd-main", o.textContent))
-      if (o.dataset.sub) line.append(el("span", "dd-sub", o.dataset.sub))
+      appendDetails(line, o)
       text.append(line)
       if (o.title) text.append(el("small", "", o.title))
       it.append(el("span", "dd-ck", o.selected ? "✓" : ""), text)
@@ -481,6 +491,7 @@ function form(a, done) {
   const report = (text) => {
     onlyHint.hidden = !text
     onlyHint.textContent = text
+    onlyHint.title = ""
   }
   const draft = () => {
     const fields = {}
@@ -494,7 +505,13 @@ function form(a, done) {
     only.replaceChildren(new Option("自动", ""))
     for (const { value, count } of data?.choices || []) {
       const option = new Option(protocolLabel(value), value)
-      option.dataset.sub = count + "/" + data.total
+      option.dataset.sub = count === data.total ? "全部 " + count + " 个模型" : "已确认 " + count + " 个模型"
+      const api = value === "gpt-responses" ? "responses" : value.slice(4)
+      const probe = data.tested.find((x) => x.api === api && x.ok && Number.isFinite(x.ms))
+      if (probe) {
+        option.dataset.ms = probe.ms
+        option.dataset.model = probe.model
+      }
       only.append(option)
     }
     if (current && ![...only.options].some((o) => o.value === current)) {
@@ -508,11 +525,14 @@ function form(a, done) {
     lookup.disabled = (!a && !key.value.trim()) || !custom.value.trim()
     detect.disabled = (!a && !key.value.trim()) || (sel.value === "custom" && !custom.value.trim()) || data?.total === 0
     if (data?.tested.length) {
-      const passed = data.tested.filter((x) => x.ok).map((x) => API_NAMES[x.api])
-      report(passed.length ? "实测可用 · " + passed.join("、") : "暂无通过实测的协议")
-      onlyHint.title = data.tested.map((x) => API_NAMES[x.api] + " · " + x.model + " · " + (x.ok ? "可用" : x.status ? "未通过 HTTP " + x.status : "连接失败")).join("\n")
+      onlyHint.replaceChildren()
+      onlyHint.hidden = false
+      for (const test of data.tested) {
+        const result = test.ok ? test.ms + " ms" : "未通过"
+        const tip = test.model + (test.status ? " · HTTP " + test.status : " · 连接失败")
+        onlyHint.append(cell(test.ok ? "ok" : "bad", API_NAMES[test.api] + " · " + result, tip))
+      }
     } else {
-      onlyHint.title = ""
       report(data && !data.choices.length ? (data.total ? "模型列表未标注协议" : "没有可用的对话模型") : "")
     }
   }
