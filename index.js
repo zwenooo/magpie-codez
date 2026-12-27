@@ -1,6 +1,7 @@
 // Magpie calls every function this module exports as a plugin.
 import { createPlugin } from "./codez.js"
 import { Panel } from "./panel.js"
+import { connectMemory } from "./memory.js"
 import { serve } from "./service.js"
 
 let plugin
@@ -11,7 +12,8 @@ export function CodeZ(input, options) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("CodeZ 面板端口必须是 1 至 65535 的整数。")
   const log = (m) => console.error(`[codez] ${m}`)
   const panel = new Panel({ configDir: input.directory, client: input.client, log })
-  plugin = createPlugin({ configured: () => panel.registered })
+  connectMemory(panel.memory)
+  plugin = createPlugin({ configured: () => panel.registered, memory: panel.memory })
 
   // An old host can still be serving a model request long after Magpie's
   // plugin load deadline. Register the models now; the panel owns the wait.

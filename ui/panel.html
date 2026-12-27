@@ -20,6 +20,12 @@
   main { padding: 20px 24px 40px; max-width: 1280px; }
   header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   header img { width: 22px; height: 22px; }
+  .memory { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; white-space: nowrap; }
+  .memory input { appearance: none; width: 30px; height: 18px; padding: 2px; margin: 0; border: 0; border-radius: 10px; background: var(--faint); cursor: inherit; }
+  .memory input::after { display: block; content: ""; width: 14px; height: 14px; border-radius: 50%; background: white; }
+  .memory input:checked { background: var(--accent); }
+  .memory input:checked::after { transform: translateX(12px); }
+  .memory input:disabled { opacity: .55; cursor: wait; }
   h1 { font-size: 16px; margin: 0; font-weight: 600; }
   h2 { font-size: 13px; margin: 0 0 8px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .grow { flex: 1; }
@@ -160,6 +166,9 @@
     <span id="state" class="chip"><span class="dot"></span><span>读取中…</span></span>
     <span class="grow"></span>
     <span id="at" class="faint"></span>
+    <label class="memory" data-configured hidden title="将相关的本地记忆随 Codex 请求发给 CodeZ">
+      记忆增强<input type="checkbox" role="switch" id="memory">
+    </label>
     <button id="check" hidden>检查密钥</button>
     <button id="speed" hidden>线路测速</button>
     <button id="add" class="primary" hidden>添加密钥</button>
@@ -769,8 +778,13 @@ async function runTest(id, model) {
   load()
 }
 
+function drawLog(events) {
+  $("log").textContent = [...events].reverse().map((e) => new Date(e.at).toLocaleString() + "  " + e.msg).join("\n") || "（还没有）"
+}
+
 function draw(s) {
   last = s
+  if (!$("memory").disabled) $("memory").checked = s.memory === true
   const st = $("state")
   const A = s.accounts
   $("panel").classList.toggle("first-key", !A.length)
@@ -786,7 +800,7 @@ function draw(s) {
   drawRows()
   drawSpeeds()
   drawTestPick()
-  $("log").textContent = [...s.events].reverse().map((e) => `${new Date(e.at).toLocaleString()}  ${e.msg}`).join("\n") || "（还没有）"
+  drawLog(s.events)
 }
 
 async function load() {
@@ -804,6 +818,22 @@ async function speed() {
   say("正在测速…")
   try { await api("speed", {}); say(""); await load() } catch (e) { say(e.message, "err") }
   $("speed").disabled = false
+}
+
+$("memory").onchange = async (event) => {
+  const toggle = event.target
+  toggle.disabled = true
+  say("")
+  try {
+    const state = await api("memory", { enabled: toggle.checked })
+    last.memory = toggle.checked = state.memory
+    drawLog(state.events)
+  } catch (e) {
+    toggle.checked = last.memory
+    say(e.message, "err")
+  } finally {
+    toggle.disabled = false
+  }
 }
 
 $("check").onclick = () => { say(""); check() }

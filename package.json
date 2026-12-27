@@ -14,6 +14,8 @@
   "main": "index.js",
   "files": [
     "index.js",
+    "memory.js",
+    "memory-sources.js",
     "codez.js",
     "panel.js",
     "service.js",
@@ -31,6 +33,7 @@
     "url": "git+https://github.com/zwenooo/magpie-codez.git"
   },
   "magpie": {
+    "hooks": "./memory.js",
     "name": "CodeZ",
     "summary": {
       "zh": "在侧栏的「CodeZ 面板」添加和管理 API 密钥，查看可用模型、测速和测试接口。",

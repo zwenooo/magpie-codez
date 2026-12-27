@@ -151,6 +151,9 @@ export async function serve({ port, panel, log = (m) => console.error(`[codez] $
       const b = await body(req)
       if (b === null) return json(res, 400, { error: "请求不是 JSON" })
       switch (url.pathname) {
+        case "/api/memory":
+          panel.memory.setEnabled(b.enabled)
+          return json(res, 200, { ...panel.status(), busy })
         case "/api/check":
           await once("检查密钥", () => panel.check(typeof b.id === "string" ? b.id : undefined))
           return json(res, 200, { ...panel.status(), busy })

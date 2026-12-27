@@ -16,6 +16,7 @@ function freePort() {
 
 const calls = []
 const panel = {
+  memory: { setEnabled: (enabled) => calls.push(["memory", enabled]) },
   status: () => ({ accounts: [{ id: "codez", key: "…1111" }], events: [] }),
   check: async (id) => calls.push(["check", id]),
   speed: async () => (calls.push(["speed"]), { rows: [] }),
@@ -66,6 +67,16 @@ test("WebKit's opaque frame can load only this listener's icon and API; web can 
   const invalid = await fetch(base + "/", { headers: { Host: "evil.example:" + port } })
   expect(invalid.status).toBe(403)
   expect(invalid.headers.get("content-security-policy")).not.toContain("evil.example")
+})
+
+test("the memory switch requires panel authorization and passes just the boolean", async () => {
+  const data = { enabled: true, directory: "ignored" }
+  const count = calls.length
+  const denied = await fetch(base + "/api/memory", { method: "POST", body: JSON.stringify(data) })
+  expect(denied.status).toBe(403)
+  expect(calls.length).toBe(count)
+  expect((await post("memory", data)).status).toBe(200)
+  expect(calls.at(-1)).toEqual(["memory", true])
 })
 
 test("a host can load models and exit while another host still owns the port", async () => {

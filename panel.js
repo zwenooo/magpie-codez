@@ -11,6 +11,7 @@
 
 import fs from "node:fs"
 import path from "node:path"
+import { Memory } from "./memory.js"
 import { apisOf, BASE, BASES, baseOf, familyOf, geminiURL, ID, imageModel, normalBase, ONLY, onlyOf } from "./codez.js"
 
 const CUSTOM = "custom"
@@ -217,6 +218,7 @@ export class Panel {
     this.checks = new Map() // account id → {at, base, status, ms, models, error}
     this.speeds = null // {at, rows: [{id, base, label, status, ms, error}]}
     this.events = []
+    this.memory = new Memory(configDir, (msg) => this.note(msg))
     this.registered = this.accounts().length > 0 || previouslyListed(configDir)
   }
 
@@ -268,6 +270,7 @@ export class Panel {
       accounts,
       speeds,
       events: this.events,
+      memory: this.memory.enabled(),
     }
   }
 

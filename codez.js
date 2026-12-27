@@ -241,7 +241,7 @@ const refused = (status) => `CodeZ 拒绝了这把密钥（HTTP ${status}），�
 // even for a provider managed by a page. Never accept a second key there.
 const panelOnly = "请打开 Magpie 侧栏的「插件 → CodeZ 面板」，在那里添加或更换密钥。"
 
-export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => false } = {}) {
+export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => false, memory } = {}) {
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
@@ -272,7 +272,17 @@ export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => 
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
         const base = baseOf(auth)
-        return { baseURL: base, apiKey: auth.key, fetch: (url, init) => fetchImpl(geminiURL(url, base), withBearer(init, auth.key)) }
+        return {
+          baseURL: base,
+          apiKey: auth.key,
+          async fetch(url, init) {
+            const request = withBearer(init, auth.key)
+            if (memory && (base === BASE || BASES.some((b) => b.value === base))) {
+              await memory.enhance(base, String(url), request)
+            }
+            return fetchImpl(geminiURL(url, base), request)
+          },
+        }
       },
       // CodeZ hides a key's quota from its API (quota_details_hidden), so
       // this only checks the key and says where its balance is
