@@ -264,7 +264,12 @@ export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => 
     config: async (cfg) => {
       cfg.provider ??= {}
       // ??= keeps a provider the user set up in plugins.json
-      cfg.provider[ID] ??= { name: "CodeZ", website: SITE, npm: CHAT, api: BASE, models: {} }
+      //
+      // searches: CodeZ runs the web search tool of a Responses or Messages
+      // request itself, so magpie sends Claude Code's WebSearch and Codex's
+      // web_search on as they came. Unsaid, magpie takes the tool out of
+      // the request, unless it has a searcher of its own to answer it with.
+      cfg.provider[ID] ??= { name: "CodeZ", website: SITE, npm: CHAT, api: BASE, models: {}, searches: true }
     },
 
     auth: {

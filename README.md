@@ -43,6 +43,11 @@
   不做翻译。插件给每个请求都带上 `Authorization: Bearer <密钥>`：magpie 按模型
   自己的接口放密钥（Gemini 模型放在 `x-goog-api-key`），而 CodeZ 的 Responses
   接口只认 `Authorization`。
+- 联网搜索：插件向 magpie 声明 CodeZ 自己执行搜索。Claude Code 的 WebSearch 和 Codex 的
+  `web_search` 走 Messages 或 Responses 时原样发给 CodeZ，由它搜索并返回结果。0.8.0 及以前
+  没有这项声明，magpie 会在转发前去掉搜索工具，除非另外配置了 magpie 自己的搜索。只有 Chat
+  接口的模型（如 DeepSeek）不受影响，仍由 magpie 的搜索处理。能不能搜到取决于密钥的分组和
+  模型。
 - 地址：在面板里为每把密钥分别选线路，下拉菜单中会显示说明：
   - `api-cfmax.codezsy.com`：Cloudflare 优选节点，线路稳定；
   - `codezsy.com`：主站域名，和网站、控制台同一个地址；

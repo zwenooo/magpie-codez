@@ -78,7 +78,7 @@ describe("the plugin's hooks", () => {
     const p = createPlugin()
     const cfg = {}
     await p.config(cfg)
-    expect(cfg.provider.codez).toEqual({ name: "CodeZ", website: "https://codezsy.com", npm: "@ai-sdk/openai-compatible", api: BASE, models: {} })
+    expect(cfg.provider.codez).toEqual({ name: "CodeZ", website: "https://codezsy.com", npm: "@ai-sdk/openai-compatible", api: BASE, models: {}, searches: true })
     const own = { provider: { codez: { name: "mine" } } }
     await p.config(own)
     expect(own.provider.codez).toEqual({ name: "mine" })
