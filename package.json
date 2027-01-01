@@ -17,6 +17,7 @@
     "memory.js",
     "memory-sources.js",
     "codez.js",
+    "transport.js",
     "panel.js",
     "service.js",
     "ui/",

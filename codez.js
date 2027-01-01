@@ -22,7 +22,10 @@
 // The panel can select a target API for a key's compatible models.
 // Declaring just that API asks Magpie to translate other client protocols.
 
+import { AutoRoutes, jsonUploads } from "./transport.js"
+
 export const ID = "codez"
+export const AUTO = "auto"
 export const BASE = "https://api.codezsy.com/v1"
 export const SITE = "https://codezsy.com"
 export const KEYS = "https://codezsy.com/console/token"
@@ -63,12 +66,27 @@ export function normalBase(s) {
   return u.origin + (path || "/v1")
 }
 
-// baseOf is where an account's requests go: what it chose at sign-in,
-// else BASE.
+// The host needs a stable URL even in automatic mode. Resolve the live
+// gateway separately for each request; never persist it as the user's choice.
 export function baseOf(auth) {
   const md = auth?.metadata
+  if (md?.base === AUTO) return BASES[0].value
   const chosen = md?.base === CUSTOM ? md?.customBase : md?.base
   return (chosen && normalBase(chosen)) || BASE
+}
+
+export async function requestBase(auth, routes) {
+  if (auth.metadata?.base !== AUTO) return baseOf(auth)
+  await routes.ready()
+  if (routes.at === null) throw Object.assign(new Error("自动选路已停止，请重新加载密钥。"), { code: 409 })
+  if (routes.unavailable) throw Object.assign(new Error("三条内置线路均未通过网关探测，请检查网络或手动指定地址。"), { code: 503 })
+  return routes.current
+}
+
+// A positive protocol probe only covers the address actually tested.
+export function verifiedFor(auth, base) {
+  const md = auth?.metadata
+  return md?.base !== AUTO || md.verifiedBase === base ? md?.verifiedModel : undefined
 }
 
 // Prior versions forced Responses even for models without endpoint metadata.
@@ -222,8 +240,8 @@ export function rowsOf(body, base = BASE, only = "", verifiedModel) {
   return out
 }
 
-function listModels(fetchImpl, auth, signal) {
-  return fetchImpl(`${baseOf(auth)}/models`, {
+function listModels(fetchImpl, auth, base, signal) {
+  return fetchImpl(`${base}/models`, {
     headers: { authorization: `Bearer ${auth.key}`, accept: "application/json" },
     signal: signal ?? AbortSignal.timeout(15000),
     redirect: "error",
@@ -259,7 +277,8 @@ const refused = (status) => `CodeZ 拒绝了这把密钥（HTTP ${status}），�
 // even for a provider managed by a page. Never accept a second key there.
 const panelOnly = "请打开 Magpie 侧栏的「插件 → CodeZ 面板」，在那里添加或更换密钥。"
 
-export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => false, memory } = {}) {
+export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => false, memory, routes = new AutoRoutes(BASES, { fetchImpl }) } = {}) {
+  const upload = jsonUploads(fetchImpl)
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
@@ -295,15 +314,34 @@ export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => 
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
         const base = baseOf(auth)
+        const builtIn = base === BASE || BASES.some((b) => b.value === base)
+        const auto = auth.metadata?.base === AUTO
         return {
           baseURL: base,
           apiKey: auth.key,
-          async fetch(url, init) {
-            const request = withBearer(init, auth.key)
-            if (memory && (base === BASE || BASES.some((b) => b.value === base))) {
-              await memory.enhance(base, String(url), request)
+          async fetch(input, init) {
+            const source = input instanceof Request ? input : null
+            const url = source ? source.url : String(input)
+            const request = withBearer({ ...init, headers: init?.headers ?? source?.headers }, auth.key)
+            const signal = request.signal ?? source?.signal
+            signal?.throwIfAborted()
+            if (memory && builtIn) await memory.enhance(base, url, request)
+            const target = new URL(geminiURL(url, base))
+            if (target.origin !== new URL(base).origin || target.username || target.password) {
+              throw new Error("模型请求地址与这把密钥的地址不一致")
             }
-            return fetchImpl(geminiURL(url, base), request)
+            if (auto) {
+              const chosen = await requestBase(auth, routes)
+              target.host = new URL(chosen).host
+              request.headers.delete("host")
+            }
+            signal?.throwIfAborted()
+            request.redirect = "error"
+            // A Request can own an unbuffered upload. Keep it streaming and
+            // preserve its method and cancellation instead of reading it twice.
+            if (source) return fetchImpl(new Request(target, source), request)
+            if (builtIn && auth.metadata?.base !== CUSTOM) return upload(target.href, request)
+            return fetchImpl(target.href, request)
           },
         }
       },
@@ -312,9 +350,10 @@ export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => 
       async usage(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
-        let res
+        let res, base
         try {
-          res = await listModels(fetchImpl, auth)
+          base = await requestBase(auth, routes)
+          res = await listModels(fetchImpl, auth, base)
         } catch (e) {
           return { error: `CodeZ unreachable: ${e?.cause?.code || e?.message || "network error"}`, windows: [] }
         }
@@ -329,7 +368,7 @@ export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => 
         const ids = Array.isArray(body?.data) ? body.data.map((m) => m?.id).filter((x) => typeof x === "string" && x) : []
         // the name given the key in the panel, as magpie names the account
         const name = typeof auth.metadata?.name === "string" ? auth.metadata.name.trim() : ""
-        return { plan: summary(baseOf(auth), ids), ...(name ? { user: name } : {}), windows: [] }
+        return { plan: summary(base, ids), ...(name ? { user: name } : {}), windows: [] }
       },
     },
 
@@ -338,9 +377,10 @@ export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => 
       // each key's own models: a key belongs to one group
       async models(provider, { auth, signal } = {}) {
         if (auth?.type !== "api" || !auth.key) return provider.models
-        let res
+        let res, base
         try {
-          res = await listModels(fetchImpl, auth, signal)
+          base = await requestBase(auth, routes)
+          res = await listModels(fetchImpl, auth, base, signal)
         } catch {
           return provider.models // unreachable: the list it had stays
         }
@@ -352,7 +392,7 @@ export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => 
         } catch {
           throw new Error("CodeZ sent no model list")
         }
-        const rows = rowsOf(body, baseOf(auth), onlyOf(auth), auth.metadata?.verifiedModel)
+        const rows = rowsOf(body, baseOf(auth), onlyOf(auth), verifiedFor(auth, base))
         if (!rows) throw new Error("CodeZ sent no model list")
         return rows
       },

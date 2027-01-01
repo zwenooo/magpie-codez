@@ -79,6 +79,9 @@
   .inner { width: 100%; margin-top: 6px; }
   .inner td, .inner th { padding: 5px 8px; }
   .fast { color: var(--green); font-weight: 600; }
+  #gateways { margin-bottom: 14px; font-variant-numeric: tabular-nums; }
+  #gateways .row { gap: 4px 20px; margin: 5px 0; }
+  #gateways .cell { flex-wrap: wrap; overflow-wrap: anywhere; }
   .slow { color: var(--amber); }
   .fail { color: var(--red); }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -206,8 +209,9 @@
   </section>
 
   <section data-configured hidden>
-    <h2>线路测速 <span class="muted">· 用每把密钥向 CodeZ 的每个地址要一次模型列表（各试两次取快的），不花额度</span></h2>
-    <div id="speeds" class="muted">还没测。点上面的「线路测速」。</div>
+    <div id="gateways" hidden></div>
+    <h2>线路测速 <span class="muted">· 用每把密钥向各地址读取两次模型列表，取较快的一次，不花额度</span></h2>
+    <div id="speeds" class="muted">点击「线路测速」可比较各地址，选择后固定使用该线路。</div>
   </section>
 
   <section data-configured hidden>
@@ -465,6 +469,9 @@ function form(a, done) {
   const name = el("input"); name.placeholder = "比如：Claude 分组、国模、Gemini"; name.value = a ? a.name : ""; name.maxLength = 40
   const key = el("input"); key.type = "password"; key.placeholder = a ? `不改就留空（现在是 ${a.key}）` : "sk-…"; key.autocomplete = "off"
   const sel = el("select")
+  const auto = new Option("自动选路", "auto")
+  auto.title = "约每分钟检测三条内置线路，不带密钥。当前线路连续失败或备用线路持续更快时，切换后续请求。"
+  sel.append(auto)
   for (const b of last.bases) { const o = el("option", "", b.label); o.value = b.value; o.title = b.hint; sel.append(o) }
   const co = el("option", "", "自定义地址…"); co.value = "custom"; sel.append(co)
   sel.value = a ? (a.choice || last.bases[0].value) : last.bases[0].value
@@ -477,9 +484,10 @@ function form(a, done) {
   const showHint = () => {
     custom.hidden = sel.value !== "custom"
     // Preset descriptions remain in the menu during first-time setup.
-    hint.hidden = first && custom.hidden
+    hint.hidden = first && custom.hidden && sel.value !== "auto"
     const b = last.bases.find((x) => x.value === sel.value)
-    hint.textContent = sel.value === "custom" ? "填 /v1 那一级；只填域名会自动补 /v1。" : b ? b.hint : "这把密钥沿用旧版默认地址，请求发往" + host(last.fallback) + "。"
+    if (sel.value === "auto") hint.textContent = auto.title
+    else hint.textContent = sel.value === "custom" ? "填 /v1 那一级；只填域名会自动补 /v1。" : b ? b.hint : "这把密钥沿用旧版默认地址，请求发往" + host(last.fallback) + "。"
   }
   const save = el("button", "primary", first ? "添加密钥" : a ? "保存" : "添加")
   const only = el("select")
@@ -527,6 +535,7 @@ function form(a, done) {
     if (data?.tested.length) {
       onlyHint.replaceChildren()
       onlyHint.hidden = false
+      if (data.base) onlyHint.append(el("span", "", host(data.base)))
       for (const test of data.tested) {
         const result = test.ok ? test.ms + " ms" : "未通过"
         const tip = test.model + (test.status ? " · HTTP " + test.status : " · 连接失败")
@@ -735,7 +744,12 @@ function drawRows() {
     const nm = el("span", "cell")
     nm.append(el("span", a.name ? "" : "faint", who(a)))
     if (a.only) nm.append(el("span", "tag own", protocolLabel(a.only)))
-    const addr = el("span", "", host(a.base)); if (!a.choice) addr.title = "未指定地址，默认发往这里"
+    const addr = el("span", "cell", host(a.base))
+    if (!a.choice) addr.title = "未指定地址，默认发往这里"
+    if (a.choice === "auto") {
+      if (last.auto.unavailable) addr.textContent = "暂无可用线路"
+      addr.prepend(el("span", "tag own", "自动"))
+    }
     const fam = a.check?.models ? families(a.check.models) || "没有模型" : "—"
     tr.append(td(nm), td(el("span", "mono", a.key)), td(addr), td(el("span", "muted", fam)), td(stateOf(a)), td(accountActions(a)))
     tr.onclick = () => {
@@ -757,6 +771,27 @@ function drawRows() {
       d.append(cellTd)
       body.append(d)
     }
+  }
+}
+
+function drawGateways(auto) {
+  const box = $("gateways")
+  box.hidden = !auto
+  if (!auto) return
+  const time = (at) => new Date(at).toLocaleTimeString()
+  const title = el("h2", "", "自动选路")
+  const status = auto.unavailable ? "暂无可用线路，请检查网络或编辑密钥固定地址" : auto.at ? `当前使用 ${host(auto.current)}` : "正在检测内置线路…"
+  title.append(el("span", auto.unavailable ? "fail" : "muted", status))
+  const lines = el("div", "row")
+  for (const r of auto.rows) {
+    const text = r.failures ? `连续失败 ${r.failures} 次` : r.ms === null ? `采样中 ${r.count}/3` : `${Math.round(r.ms)} ms`
+    lines.append(cell(r.failures ? "warn" : r.ms === null ? "" : "ok", `${host(r.base)} · ${text}`))
+  }
+  const detail = "不带密钥，测量网关响应头延迟的中位数，不代表模型生成速度。"
+  box.replaceChildren(title, lines, el("div", "muted", auto.at ? `${time(auto.at)} 探测。${detail}` : detail))
+  if (auto.change) {
+    const { at, from, reason } = auto.change
+    box.append(el("div", "muted", `${time(at)} 从 ${host(from)} 切到 ${host(auto.current)}：${reason}。`))
   }
 }
 
@@ -783,9 +818,9 @@ function drawSpeeds() {
       const line = el("span", "cell")
       if (r.status === 200) line.append(el("span", r.ms === best ? "fast" : r.ms > best * 2 ? "slow" : "", `${r.ms} ms`))
       else { const x = el("span", "fail", r.status ? `HTTP ${r.status}` : r.error || "失败"); x.title = r.error || ""; line.append(x) }
-      if (r.current) line.append(el("span", "tag own", "当前"))
-      else if (r.status === 200) {
-        const b = el("button", "small", "改用这个")
+      if (r.current) line.append(el("span", "tag own", a.choice === "auto" ? "自动选中" : "当前"))
+      if (r.status === 200 && (!r.current || a.choice === "auto")) {
+        const b = el("button", "small", a.choice === "auto" ? "固定使用" : "改用这个")
         b.title = `把 ${who(a)} 的请求改发到 ${r.label}`
         b.onclick = async () => {
           b.disabled = true
@@ -798,7 +833,7 @@ function drawSpeeds() {
     }
     t.append(tr)
   }
-  const note = el("div", "say muted", `测于 ${new Date(S.at).toLocaleTimeString()}。绿色是这把密钥最快的地址。时间是从发出请求到收到模型列表；经过 Cloudflare 的两个地址，100 秒内还没开始回应的非流式请求会被断开（524），不走流式的长请求用 api-s。`)
+  const note = el("div", "say muted", `测于 ${new Date(S.at).toLocaleTimeString()}。绿色是这把密钥最快的地址。计时到收到模型列表的响应头为止；经过 Cloudflare 的两个地址，100 秒内还没开始回应的非流式请求会被断开（524），不走流式的长请求用 api-s。`)
   box.className = ""
   box.replaceChildren(t, note)
 }
@@ -811,7 +846,7 @@ let testTarget = null
 const results = new Map()
 const running = new Set()
 
-const keyOf = () => $("tKey").value + "\0" + $("tModel").value
+const keyOf = () => $("tKey").value + "\0" + $("tModel").value + "\0" + pickedAccount()?.base
 const pickedAccount = () => last.accounts.find((x) => x.id === $("tKey").value)
 const pickedModel = () => pickedAccount()?.check?.models?.find((x) => x.id === $("tModel").value)
 const listedOn = (m) => APIS.filter((ap) => m?.types.some((ty) => TYPE_API[ty] === ap))
@@ -924,7 +959,10 @@ async function runTest() {
   await Promise.all(apis.map(async (ap) => {
     try {
       const r = await api("test", { id: acct, model: mdl, apis: [ap] })
-      got[ap] = { ...r.results[0], at: r.at }
+      const actual = acct + "\0" + mdl + "\0" + r.base
+      if (!results.has(actual)) results.set(actual, {})
+      results.get(actual)[ap] = { ...r.results[0], at: r.at }
+      if (actual !== key) say(`测试时线路已切到 ${host(r.base)}，请重新检查密钥后查看结果。`)
     } catch (e) {
       got[ap] = { ok: false, status: 0, ms: 0, error: e.message }
     }
@@ -954,6 +992,7 @@ function draw(s) {
   if (!A.length && $("adder").hidden) showAdd()
   $("add").hidden = !$("adder").hidden
   drawRows()
+  drawGateways(s.auto)
   drawSpeeds()
   drawTestPick()
   drawLog(s.events)
@@ -1011,6 +1050,23 @@ $("tKey").onchange = () => drawTestPick()
 $("tModel").onchange = drawTest
 $("tGo").onclick = runTest
 for (const b of document.querySelectorAll("[data-open]")) b.onclick = async () => { try { await api("open", { what: b.dataset.open }); say("已在浏览器里打开。") } catch (e) { say(e.message, "err") } }
+// Poll only the local snapshot. Do not rebuild forms or cancel a selection
+// while the user is editing, confirming deletion or running a paid test.
+function canRefresh() {
+  return last?.auto && !document.hidden && $("connection").hidden && !editing && $("adder").hidden &&
+    !cancelDelete && !running.size && !document.querySelector('.dd-btn[aria-expanded="true"]')
+}
+async function refreshGateways() {
+  const before = last
+  if (!canRefresh()) return
+  try {
+    const state = await api("status")
+    if (last !== before || !canRefresh()) return
+    if (state.auto?.current !== last.auto.current || state.auto?.unavailable !== last.auto.unavailable) draw(state)
+    else drawGateways(state.auto)
+  } catch (e) { say(e.message, "err") }
+}
+setInterval(refreshGateways, 15000)
 load().then(() => { if (last?.accounts.length && !last.busy) check() })
 </script>
 </body>
