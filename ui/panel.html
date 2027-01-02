@@ -79,6 +79,7 @@
   .inner { width: 100%; margin-top: 6px; }
   .inner td, .inner th { padding: 5px 8px; }
   .fast { color: var(--green); font-weight: 600; }
+  #uploads { margin-bottom: 14px; font-variant-numeric: tabular-nums; }
   #gateways { margin-bottom: 14px; font-variant-numeric: tabular-nums; }
   #gateways .row { gap: 4px 20px; margin: 5px 0; }
   #gateways .cell { flex-wrap: wrap; overflow-wrap: anywhere; }
@@ -210,6 +211,7 @@
 
   <section data-configured hidden>
     <div id="gateways" hidden></div>
+    <div id="uploads" class="muted" hidden></div>
     <h2>线路测速 <span class="muted">· 用每把密钥向各地址读取两次模型列表，取较快的一次，不花额度</span></h2>
     <div id="speeds" class="muted">点击「线路测速」可比较各地址，选择后固定使用该线路。</div>
   </section>
@@ -795,6 +797,27 @@ function drawGateways(auto) {
   }
 }
 
+const SKIPPED = {
+  small: "小于 32 KiB", large: "大于 50 MiB", offer: "网关尚未声明支持", saving: "压缩省不到 10%", busy: "同时压缩的请求已满",
+  custom: "自定义地址", stream: "流式上传", format: "带查询参数、已有编码或不是 JSON", runtime: "运行环境不支持 zstd",
+}
+function bytes(n) {
+  return n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+function drawUploads(u) {
+  const box = $("uploads")
+  box.hidden = !u
+  if (!u) return
+  const { total, compressed: z } = u
+  const saved = (row) => `${Math.round((1 - row.sent / row.original) * 100)}%`
+  const lines = [`大请求压缩：插件启动以来 ${total.requests} 次模型请求，压缩了 ${z.requests} 次` +
+    (z.requests ? `，${bytes(z.original)} 压到 ${bytes(z.sent)}，省 ${saved(z)}；计入未压缩的请求后共省 ${saved(total)}。` : "。")]
+  const skipped = Object.entries(u.skipped).sort((a, b) => b[1] - a[1]).map(([reason, n]) => `${SKIPPED[reason] ?? reason} ${n} 次`)
+  if (skipped.length) lines.push(`未压缩：${skipped.join("，")}。`)
+  lines.push("只统计请求体大小，不等于运营商计费流量，也不影响 token 和费用。")
+  box.replaceChildren(...lines.map((line) => el("div", "", line)))
+}
+
 function drawSpeeds() {
   const S = last.speeds
   const box = $("speeds")
@@ -993,6 +1016,7 @@ function draw(s) {
   $("add").hidden = !$("adder").hidden
   drawRows()
   drawGateways(s.auto)
+  drawUploads(s.uploads)
   drawSpeeds()
   drawTestPick()
   drawLog(s.events)
@@ -1053,7 +1077,7 @@ for (const b of document.querySelectorAll("[data-open]")) b.onclick = async () =
 // Poll only the local snapshot. Do not rebuild forms or cancel a selection
 // while the user is editing, confirming deletion or running a paid test.
 function canRefresh() {
-  return last?.auto && !document.hidden && $("connection").hidden && !editing && $("adder").hidden &&
+  return last && !document.hidden && $("connection").hidden && !editing && $("adder").hidden &&
     !cancelDelete && !running.size && !document.querySelector('.dd-btn[aria-expanded="true"]')
 }
 async function refreshGateways() {
@@ -1062,8 +1086,11 @@ async function refreshGateways() {
   try {
     const state = await api("status")
     if (last !== before || !canRefresh()) return
-    if (state.auto?.current !== last.auto.current || state.auto?.unavailable !== last.auto.unavailable) draw(state)
-    else drawGateways(state.auto)
+    if (state.auto?.current !== last.auto?.current || state.auto?.unavailable !== last.auto?.unavailable) draw(state)
+    else {
+      drawGateways(state.auto)
+      drawUploads(state.uploads)
+    }
   } catch (e) { say(e.message, "err") }
 }
 setInterval(refreshGateways, 15000)

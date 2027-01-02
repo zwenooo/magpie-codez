@@ -4,7 +4,7 @@ import { once } from "node:events"
 import { promisify } from "node:util"
 import zlib from "node:zlib"
 import { AUTO, BASE, BASES, createPlugin, requestBase, verifiedFor } from "./codez.js"
-import { AutoRoutes, jsonUploads, probeGateway } from "./transport.js"
+import { AutoRoutes, jsonUploads, probeGateway, UploadStats } from "./transport.js"
 
 const bases = BASES.map((b) => b.value)
 const [first, second, third] = bases
@@ -190,7 +190,7 @@ const offered = (value = "gzip, ZSTD;q=1") => new Response(null, { headers: { "a
 describe("negotiated zstd uploads", () => {
   test("only an explicit positive response offer enables that resource, and only for five minutes", async () => {
     let time = 0, reply
-    const upload = jsonUploads(async () => reply, () => time)
+    const upload = jsonUploads(async () => reply, { now: () => time })
     const endpoint = first + "/responses"
     for (const value of ["*", "", "gzip", "zstd;q=0.000", "zstd;q=2", "zstd, zstd;q=0", "zstdx", "zstd;unsupported"]) {
       reply = offered(value)
@@ -264,6 +264,46 @@ describe("negotiated zstd uploads", () => {
     await upload(endpoint, random)
     expect(random.body).toBe(bytes)
     expect(random.headers.has("content-encoding")).toBe(false)
+  })
+
+  test("compresses only for a tenth saved, never queues for a slot, and counts bytes and reasons", async () => {
+    const stats = new UploadStats()
+    const plugin = createPlugin({ uploads: stats, fetchImpl: async () => offered() })
+    const loader = await plugin.auth.loader(async () => account(first))
+    const send = (request, path = "/messages") => loader.fetch(first + path, request)
+    expect(stats.snapshot()).toBeNull()
+    await loader.fetch(first + "/models")
+    expect(stats.snapshot()).toBeNull()
+
+    await send(post())
+    const size = Buffer.byteLength(LARGE)
+    expect(stats.snapshot()).toMatchObject({ total: { requests: 1, original: size, sent: size }, compressed: { requests: 0 }, skipped: { offer: 1 } })
+
+    // Random base64 is a quarter smaller once compressed; with raw random
+    // bytes around it less than a tenth is left to save.
+    const random = (n) => Buffer.from(Array.from({ length: Math.ceil(n / 65536) }, () => crypto.getRandomValues(new Uint8Array(65536))).flatMap((x) => [...x]).slice(0, n))
+    await send(post(Buffer.from(random(48 * 1024).toString("base64"))))
+    await send(post(Buffer.concat([random(56 * 1024), Buffer.from(random(6 * 1024).toString("base64"))])))
+    let s = stats.snapshot()
+    expect(s.compressed.requests).toBe(1)
+    expect(s.skipped).toEqual({ offer: 1, saving: 1 })
+
+    await Promise.all(Array.from({ length: 6 }, () => send(post())))
+    s = stats.snapshot()
+    expect(s.compressed.requests).toBe(5)
+    expect(s.skipped.busy).toBe(2)
+    await send(post())
+    await send(post("{}"))
+    await send(post(new ReadableStream()))
+    await send(post(LARGE, { "content-encoding": "gzip" }))
+    await send(post(), "/messages?beta=true")
+    const custom = await plugin.auth.loader(async () => ({ ...account("custom"), metadata: { base: "custom", customBase: first } }))
+    await custom.fetch(first + "/messages", post())
+    s = stats.snapshot()
+    expect(s.compressed.requests).toBe(6)
+    expect(s.skipped).toEqual({ offer: 1, saving: 1, busy: 2, small: 1, stream: 1, format: 2, custom: 1 })
+    expect(s.total.requests).toBe(15)
+    expect(s.total.original - s.total.sent).toBe(s.compressed.original - s.compressed.sent)
   })
 
   test("loopback server receives byte-identical JSON, valid lengths and a single request per SSE response", async () => {

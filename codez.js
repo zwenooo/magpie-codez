@@ -22,7 +22,7 @@
 // The panel can select a target API for a key's compatible models.
 // Declaring just that API asks Magpie to translate other client protocols.
 
-import { AutoRoutes, jsonUploads } from "./transport.js"
+import { AutoRoutes, jsonUploads, UploadStats } from "./transport.js"
 
 export const ID = "codez"
 export const AUTO = "auto"
@@ -277,8 +277,8 @@ const refused = (status) => `CodeZ 拒绝了这把密钥（HTTP ${status}），�
 // even for a provider managed by a page. Never accept a second key there.
 const panelOnly = "请打开 Magpie 侧栏的「插件 → CodeZ 面板」，在那里添加或更换密钥。"
 
-export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => false, memory, routes = new AutoRoutes(BASES, { fetchImpl }) } = {}) {
-  const upload = jsonUploads(fetchImpl)
+export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => false, memory, routes = new AutoRoutes(BASES, { fetchImpl }), uploads = new UploadStats() } = {}) {
+  const upload = jsonUploads(fetchImpl, { stats: uploads })
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
@@ -340,8 +340,7 @@ export function createPlugin({ fetchImpl = globalThis.fetch, configured = () => 
             // A Request can own an unbuffered upload. Keep it streaming and
             // preserve its method and cancellation instead of reading it twice.
             if (source) return fetchImpl(new Request(target, source), request)
-            if (builtIn && auth.metadata?.base !== CUSTOM) return upload(target.href, request)
-            return fetchImpl(target.href, request)
+            return upload(target.href, request, builtIn && auth.metadata?.base !== CUSTOM)
           },
         }
       },

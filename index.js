@@ -13,7 +13,7 @@ export function CodeZ(input, options) {
   const log = (m) => console.error(`[codez] ${m}`)
   const panel = new Panel({ configDir: input.directory, client: input.client, log })
   connectMemory(panel.memory)
-  plugin = createPlugin({ configured: () => panel.registered, memory: panel.memory, routes: panel.routes })
+  plugin = createPlugin({ configured: () => panel.registered, memory: panel.memory, routes: panel.routes, uploads: panel.uploads })
 
   // An old host can still be serving a model request long after Magpie's
   // plugin load deadline. Register the models now; the panel owns the wait.

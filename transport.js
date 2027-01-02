@@ -156,6 +156,9 @@ export class AutoRoutes {
 
 const MIN_BYTES = 32 * 1024
 const MAX_BYTES = 50 * 1024 * 1024
+// Worth it only when it saves a tenth of the upload.
+const MAX_RATIO = 0.9
+const MAX_ACTIVE = 4
 const OFFER_TTL = 300_000
 const zstd = typeof zlib.zstdCompress === "function" && promisify(zlib.zstdCompress)
 const JSON_PATHS = new Set(["/v1/responses", "/v1/chat/completions", "/v1/messages"])
@@ -169,34 +172,94 @@ function acceptsZstd(value) {
   return !!match && (match[1] === undefined || Number(match[1]) > 0)
 }
 
-async function compress(request) {
-  const { body, headers } = request
-  const string = typeof body === "string"
-  if (!string && !(body instanceof Uint8Array) && !(body instanceof ArrayBuffer)) return
-  const size = string ? Buffer.byteLength(body, "utf8") : body.byteLength
-  if (size < MIN_BYTES || size > MAX_BYTES) return
-  request.signal?.throwIfAborted()
-  const bytes = await zstd(body, { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 } })
-  request.signal?.throwIfAborted()
-  if (bytes.byteLength >= size) return
-  request.body = bytes
-  headers.set("content-encoding", "zstd")
-  headers.delete("content-length")
+// UploadStats counts, since this process started, the request bodies sent to
+// the model endpoints: their size before and after compression, and why the
+// others went as they were. Sizes of bodies only, never what the network
+// provider bills. Nothing of a request or its account is kept.
+export class UploadStats {
+  constructor() {
+    this.total = { requests: 0, original: 0, sent: 0 }
+    this.compressed = { requests: 0, original: 0, sent: 0, ms: 0 }
+    this.skipped = {}
+  }
+
+  // A stream's size is not known before it is sent: it counts as a request
+  // without adding to the bytes.
+  plain(reason, size) {
+    this.total.requests++
+    this.total.original += size ?? 0
+    this.total.sent += size ?? 0
+    this.skipped[reason] = (this.skipped[reason] ?? 0) + 1
+  }
+
+  zipped(size, sent, ms) {
+    for (const row of [this.total, this.compressed]) {
+      row.requests++
+      row.original += size
+      row.sent += sent
+    }
+    this.compressed.ms += ms
+  }
+
+  snapshot() {
+    if (!this.total.requests) return null
+    return { total: { ...this.total }, compressed: { ...this.compressed }, skipped: { ...this.skipped } }
+  }
 }
 
-// Called only for built-ins. Cache a positive signal for the exact gateway
-// and endpoint, not the account or its payload. No trial POST and no replay.
-export function jsonUploads(fetchImpl, now = Date.now) {
+function sizeOf(body) {
+  if (typeof body === "string") return Buffer.byteLength(body, "utf8")
+  if (body instanceof Uint8Array || body instanceof ArrayBuffer) return body.byteLength
+}
+
+// Called for every address, but only built-ins may compress. Cache a positive
+// signal for the exact gateway and endpoint, not the account or its payload.
+// No trial POST and no replay: the coding is settled before the first byte.
+export function jsonUploads(fetchImpl, { now = Date.now, stats = new UploadStats() } = {}) {
   const offers = new Map()
-  return async (url, request) => {
+  let active = 0
+
+  // encode compresses request in place, or returns why it stays as it is.
+  async function encode(request, size, allowed, offered) {
+    if (!allowed) return "custom"
+    if (!zstd) return "runtime"
+    if (size === undefined) return "stream"
+    if (size < MIN_BYTES) return "small"
+    if (size > MAX_BYTES) return "large"
+    if (!offered) return "offer"
+    // Waiting for a slot could cost more than the upload saves.
+    if (active >= MAX_ACTIVE) return "busy"
+    request.signal?.throwIfAborted()
+    const start = performance.now()
+    let bytes
+    active++
+    try {
+      bytes = await zstd(request.body, { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1 } })
+    } finally {
+      active--
+    }
+    request.signal?.throwIfAborted()
+    if (bytes.byteLength > size * MAX_RATIO) return "saving"
+    request.body = bytes
+    request.headers.set("content-encoding", "zstd")
+    request.headers.delete("content-length")
+    stats.zipped(size, bytes.byteLength, performance.now() - start)
+  }
+
+  return async (url, request, allowed = true) => {
     const { method, headers } = request
-    if (!zstd || method?.toUpperCase() !== "POST" || headers.has("content-encoding") ||
-      headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") return fetchImpl(url, request)
     const target = new URL(url)
-    if (!JSON_PATHS.has(target.pathname) || target.search) return fetchImpl(url, request)
+    if (method?.toUpperCase() !== "POST" || !JSON_PATHS.has(target.pathname)) return fetchImpl(url, request)
+    const size = sizeOf(request.body)
+    if (target.search || headers.has("content-encoding") ||
+      headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      stats.plain("format", size)
+      return fetchImpl(url, request)
+    }
     const endpoint = target.origin + target.pathname
-    const validUntil = offers.get(endpoint)
-    if (validUntil > now()) await compress(request)
+    const skipped = await encode(request, size, allowed, offers.get(endpoint) > now())
+    if (skipped) stats.plain(skipped, size)
+    if (!allowed) return fetchImpl(url, request)
     let res
     try {
       res = await fetchImpl(url, request)

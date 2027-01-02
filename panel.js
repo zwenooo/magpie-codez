@@ -14,7 +14,7 @@ import { createHash } from "node:crypto"
 import path from "node:path"
 import { Memory } from "./memory.js"
 import { APIS, apisOf, AUTO, BASE, BASES, baseOf, canChat, declaredAPIs, familyOf, forcedAPI, geminiURL, ID, imageModel, normalBase, ONLY, onlyOf, requestBase, SDK, verifiedFor } from "./codez.js"
-import { AutoRoutes } from "./transport.js"
+import { AutoRoutes, UploadStats } from "./transport.js"
 export { APIS, TYPE_API } from "./codez.js"
 
 const CUSTOM = "custom"
@@ -269,6 +269,7 @@ function previouslyListed(configDir) {
 export class Panel {
   constructor({ configDir, client, fetchImpl = globalThis.fetch, log = () => {}, routes = new AutoRoutes(BASES, { fetchImpl }) }) {
     this.routes = routes
+    this.uploads = new UploadStats()
     this.file = path.join(configDir, "plugin-auth.json")
     this.client = client
     this.fetch = fetchImpl
@@ -342,6 +343,7 @@ export class Panel {
       fallback: BASE,
       accounts,
       auto: accounts.some((a) => a.choice === AUTO) ? this.routes.snapshot() : null,
+      uploads: this.uploads.snapshot(),
       speeds,
       events: this.events,
       memory: this.memory.enabled(),
