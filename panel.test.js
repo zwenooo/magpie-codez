@@ -3,7 +3,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { accountsIn, authWith, freshID, list, Panel, probe, tail, tryAPI } from "./panel.js"
-import { createPlugin } from "./codez.js"
+import { AUTO, BASES, createPlugin } from "./codez.js"
+import { AutoRoutes } from "./transport.js"
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 
@@ -15,7 +16,7 @@ const MODELS = {
 }
 
 // a CodeZ that knows the keys in good, and a client that saves as magpie's
-function world(auth) {
+function world(auth, routes) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codez-panel-"))
   const file = path.join(dir, "plugin-auth.json")
   fs.writeFileSync(file, JSON.stringify(auth))
@@ -45,7 +46,7 @@ function world(auth) {
     },
   }
   const read = () => JSON.parse(fs.readFileSync(file, "utf8"))
-  return { panel: new Panel({ configDir: dir, client, fetchImpl }), seen, read }
+  return { panel: new Panel({ configDir: dir, client, fetchImpl, routes }), seen, read }
 }
 
 describe("the keys in plugin-auth.json", () => {
@@ -326,6 +327,87 @@ describe("the panel", () => {
     // "current" is where the key goes now, not where it went when timed
     await panel.save("codez", { base: "https://api-s.codezsy.com/v1" })
     expect(panel.status().speeds.rows.find((r) => r.current).base).toBe("https://api-s.codezsy.com/v1")
+  })
+
+  test("only opted-in keys share automatic probes; current route, tests and fixed choices agree", async () => {
+    const [a, b, c] = BASES.map((x) => x.value)
+    const probes = []
+    let offline = new Set([a])
+    const routes = new AutoRoutes(BASES, { probe: async (url) => {
+      probes.push(url)
+      return offline.has(url) ? null : 80
+    } })
+    const { panel, read, seen } = world({
+      codez: { type: "api", key: "sk-a1111", metadata: { base: a } },
+      "codez#x": { type: "api", key: "sk-b2222", metadata: { base: c } },
+    }, routes)
+    try {
+      expect(panel.status().auto).toBeNull()
+      expect(probes).toEqual([])
+      await panel.save("codez", { base: AUTO })
+      expect(read().codez.metadata).toEqual({ base: AUTO })
+      expect(seen[0].url).toBe(b + "/models")
+      expect(panel.status().accounts[0]).toMatchObject({ choice: AUTO, base: b, check: { status: 200 } })
+      expect(panel.status().accounts[1]).toMatchObject({ choice: c, base: c })
+      await panel.save("codez#x", { base: AUTO })
+      expect(probes.sort()).toEqual([a, b, c].sort())
+      expect((await panel.test("codez", "mock", ["chat"])).base).toBe(b)
+      await panel.save("codez#x", { base: c })
+      offline = new Set([b, c])
+      await routes.probe()
+      await routes.probe()
+      const s = panel.status()
+      expect(s.auto).toMatchObject({ current: a, change: { from: b } })
+      expect(s.accounts[0]).toMatchObject({ base: a, choice: AUTO, check: null })
+      expect(s.accounts[1]).toMatchObject({ base: c, choice: c })
+      expect(JSON.stringify(s.auto)).not.toContain("sk-")
+      expect(read().codez.metadata).toEqual({ base: AUTO })
+      await panel.check("codez")
+      expect(seen.at(-1).url).toBe(a + "/models")
+      offline = new Set([a, b, c])
+      await routes.probe()
+      await routes.probe()
+      expect(panel.status().accounts[0].check.status).toBe(0)
+      await expect(panel.test("codez", "mock", ["chat"])).rejects.toThrow("三条内置线路")
+      await panel.save("codez", { base: a })
+      expect(routes.timer).toBeNull()
+      expect(panel.status().auto).toBeNull()
+      expect(read().codez.metadata).toEqual({ base: a })
+    } finally {
+      routes.setEnabled(false)
+    }
+  })
+
+  test("automatic drafts and unlisted protocol evidence stay bound to the measured gateway", async () => {
+    const [a, b] = BASES.map((x) => x.value)
+    let failed = false
+    const routes = new AutoRoutes(BASES, { probe: async (url) => failed && url === a ? null : 80 })
+    const { panel, read } = world({}, routes)
+    const draft = { key: "sk-a1111", base: AUTO }
+    panel.fetch = async (url) => {
+      if (url.endsWith("/models")) return json(200, { data: [{ id: "qwen-mock", supported_endpoint_types: ["openai"] }] })
+      return url.endsWith("/messages") ? json(200, { content: [] }) : json(404, {})
+    }
+    try {
+      expect((await panel.protocols(undefined, draft, true)).base).toBe(a)
+      expect(routes.timer).toBeUndefined()
+      await panel.add({ ...draft, only: "use-messages" })
+      expect(read().codez.metadata).toMatchObject({ base: AUTO, verifiedModel: "qwen-mock", verifiedBase: a })
+      expect(panel.status().accounts[0].check.models[0].uses).toBe("messages")
+      failed = true
+      await routes.probe()
+      await routes.probe()
+      await panel.check("codez")
+      const row = panel.status().accounts[0]
+      expect(row.base).toBe(b)
+      expect(row.protocols.tested).toEqual([])
+      expect(row.check.models[0].uses).toBe("chat")
+      await expect(panel.save("codez", { only: "use-messages" })).rejects.toThrow("未检测到")
+      await panel.remove("codez")
+      expect(routes.timer).toBeNull()
+    } finally {
+      routes.setEnabled(false)
+    }
   })
 
   test("test asks the model on each API at the key's address", async () => {

@@ -13,7 +13,8 @@ import fs from "node:fs"
 import { createHash } from "node:crypto"
 import path from "node:path"
 import { Memory } from "./memory.js"
-import { APIS, apisOf, BASE, BASES, baseOf, canChat, declaredAPIs, familyOf, forcedAPI, geminiURL, ID, imageModel, normalBase, ONLY, onlyOf, SDK } from "./codez.js"
+import { APIS, apisOf, AUTO, BASE, BASES, baseOf, canChat, declaredAPIs, familyOf, forcedAPI, geminiURL, ID, imageModel, normalBase, ONLY, onlyOf, requestBase, SDK, verifiedFor } from "./codez.js"
+import { AutoRoutes, UploadStats } from "./transport.js"
 export { APIS, TYPE_API } from "./codez.js"
 
 const CUSTOM = "custom"
@@ -68,7 +69,7 @@ export function authWith(auth, { key, base, customBase, name, only } = {}) {
       if (!b) return { error: "自定义地址要是 http(s) 地址，比如 https://api.codezsy.com/v1" }
       md.base = CUSTOM
       md.customBase = b
-    } else if (BASES.some((x) => x.value === base) || base === BASE) {
+    } else if (base === AUTO || BASES.some((x) => x.value === base) || base === BASE) {
       md.base = base
       delete md.customBase
     } else return { error: "没有这个地址" }
@@ -85,7 +86,8 @@ export function authWith(auth, { key, base, customBase, name, only } = {}) {
     else if (ONLY.includes(only)) md.only = only
     else return { error: "没有这个接口选项" }
   }
-  if (auth && (out.key !== auth.key || baseOf({ metadata: md }) !== baseOf(auth))) delete md.verifiedModel
+  if (auth && (out.key !== auth.key || md.base !== auth.metadata?.base || md.customBase !== auth.metadata?.customBase)) delete md.verifiedModel
+  if (!md.verifiedModel) delete md.verifiedBase
   if (Object.keys(md).length) out.metadata = md
   else delete out.metadata
   return { auth: out }
@@ -129,22 +131,22 @@ const API_OF = Object.fromEntries(APIS.map((api) => [SDK[api], api]))
 
 // Every probe is bound to the precise credential and address, including an
 // unsaved draft. Only a successful unlisted model needs persisted evidence.
-function detectionKey(auth) {
-  return createHash("sha256").update(JSON.stringify([baseOf(auth), auth.key])).digest("hex")
+function detectionKey(auth, base = baseOf(auth)) {
+  return createHash("sha256").update(JSON.stringify([auth.metadata?.base, base, auth.key])).digest("hex")
 }
 
 function chatModels(models) {
   return models.filter((m) => canChat(m.id, m.types))
 }
 
-function protocols(models, tested = [], auth) {
+function protocols(models, tested, auth, base) {
   const choices = []
   const chats = chatModels(models)
   for (const api of APIS) {
     const result = tested.find((x) => x.api === api)
     if (result && !result.ok) continue
     const value = "use-" + api
-    const verified = result?.model ?? (onlyOf(auth) === value ? auth.metadata.verifiedModel : undefined)
+    const verified = result?.model ?? (onlyOf(auth) === value ? verifiedFor(auth, base) : undefined)
     const eligible = chats.filter((m) => forcedAPI(m.id, m.types, value, verified))
     if (!eligible.length) continue
     choices.push({ value, count: eligible.length })
@@ -158,7 +160,7 @@ function protocols(models, tested = [], auth) {
   return { choices, total: chats.length, tested }
 }
 
-async function detect(fetchImpl, auth, models) {
+async function detect(fetchImpl, auth, models, base) {
   const chats = chatModels(models)
   if (!chats.length) return []
   const families = { responses: "GPT", messages: "Claude", gemini: "Gemini" }
@@ -167,7 +169,7 @@ async function detect(fetchImpl, auth, models) {
     const candidates = listed.length ? listed : chats
     const preferred = candidates.find((m) => api === "chat" ? m.family !== "Claude" : m.family === families[api])
     const model = preferred ?? candidates[0]
-    const { ok, status, ms } = await tryAPI(fetchImpl, api, baseOf(auth), auth.key, model.id, 15000, true)
+    const { ok, status, ms } = await tryAPI(fetchImpl, api, base, auth.key, model.id, 15000, true)
     return { api, model: model.id, ok, status, ms }
   }))
 }
@@ -265,7 +267,9 @@ function previouslyListed(configDir) {
 // read from plugin-auth.json, what was last learned of each, and the
 // changes, made through client.
 export class Panel {
-  constructor({ configDir, client, fetchImpl = globalThis.fetch, log = () => {} }) {
+  constructor({ configDir, client, fetchImpl = globalThis.fetch, log = () => {}, routes = new AutoRoutes(BASES, { fetchImpl }) }) {
+    this.routes = routes
+    this.uploads = new UploadStats()
     this.file = path.join(configDir, "plugin-auth.json")
     this.client = client
     this.fetch = fetchImpl
@@ -275,7 +279,17 @@ export class Panel {
     this.speeds = null // {at, rows: [{id, base, label, status, ms, error}]}
     this.events = []
     this.memory = new Memory(configDir, (msg) => this.note(msg))
-    this.registered = this.accounts().length > 0 || previouslyListed(configDir)
+    const accounts = this.accounts()
+    this.registered = accounts.length > 0 || previouslyListed(configDir)
+    this.syncRoutes(accounts)
+  }
+
+  syncRoutes(accounts = this.accounts()) {
+    this.routes.setEnabled(accounts.some(({ auth }) => auth.metadata?.base === AUTO))
+  }
+
+  activeBase(auth) {
+    return auth.metadata?.base === AUTO ? this.routes.current : baseOf(auth)
   }
 
   note(msg) {
@@ -301,9 +315,10 @@ export class Panel {
   status() {
     const accounts = this.accounts().map(({ id, auth }, i) => {
       const md = auth.metadata ?? {}
-      const base = baseOf(auth)
+      const base = this.activeBase(auth)
       const c = this.checks.get(id)
-      const checked = c && c.key === auth.key && c.base === base && c.only === onlyOf(auth)
+      const down = md.base === AUTO && this.routes.unavailable
+      const checked = !down && c && c.key === auth.key && c.base === base && c.only === onlyOf(auth)
       return {
         id,
         first: i === 0,
@@ -311,14 +326,15 @@ export class Panel {
         key: tail(auth.key),
         base,
         only: onlyOf(auth),
-        choice: md.base === CUSTOM ? CUSTOM : BASES.some((b) => b.value === md.base) ? md.base : md.base ? CUSTOM : "",
+        choice: md.base === AUTO || BASES.some((b) => b.value === md.base) ? md.base : md.base ? CUSTOM : "",
         customBase: md.base === CUSTOM ? (normalBase(md.customBase) ?? "") : "",
-        protocols: checked && c.models ? protocols(c.models, this.tested(auth), auth) : null,
-        check: checked ? { at: c.at, status: c.status, ms: c.ms, invalidList: c.invalidList, error: c.error, models: c.models } : null,
+        protocols: checked && c.models ? protocols(c.models, this.tested(auth, base), auth, base) : null,
+        check: down ? { at: this.routes.at, status: 0, error: "三条内置线路均未通过网关探测" }
+          : checked ? { at: c.at, status: c.status, ms: c.ms, invalidList: c.invalidList, error: c.error, models: c.models } : null,
       }
     })
     // which address each key goes to now, not when it was timed
-    const now = new Map(accounts.map((a) => [a.id, a.base]))
+    const now = new Map(accounts.map((a) => [a.id, a.choice === AUTO && this.routes.unavailable ? null : a.base]))
     const speeds = this.speeds && { at: this.speeds.at, rows: this.speeds.rows.map((r) => ({ ...r, current: now.get(r.id) === r.base })) }
     return {
       at: Date.now(),
@@ -326,6 +342,8 @@ export class Panel {
       bases: BASES,
       fallback: BASE,
       accounts,
+      auto: accounts.some((a) => a.choice === AUTO) ? this.routes.snapshot() : null,
+      uploads: this.uploads.snapshot(),
       speeds,
       events: this.events,
       memory: this.memory.enabled(),
@@ -343,16 +361,18 @@ export class Panel {
     const list_ = id ? [this.find(id)] : this.accounts()
     await Promise.all(
       list_.map(async ({ id, auth }) => {
-        const base = baseOf(auth)
         const only = onlyOf(auth)
-        const r = await list(this.fetch, base, auth.key, only, 15000, auth.metadata?.verifiedModel)
+        if (auth.metadata?.base === AUTO) await this.routes.ready()
+        if (auth.metadata?.base === AUTO && this.routes.unavailable) return
+        const base = this.activeBase(auth)
+        const r = await list(this.fetch, base, auth.key, only, 15000, verifiedFor(auth, base))
         this.checks.set(id, { at: Date.now(), key: auth.key, base, only, ...r })
       }),
     )
   }
 
-  tested(auth) {
-    const entry = this.detections.get(detectionKey(auth))
+  tested(auth, base) {
+    const entry = this.detections.get(detectionKey(auth, base))
     return entry && Date.now() - entry.at < 10 * 60 * 1000 ? entry.results : []
   }
 
@@ -360,16 +380,19 @@ export class Panel {
     const current = id ? this.find(id).auth : null
     const { auth, error } = authWith(current, change)
     if (error) throw Object.assign(new Error(error), { code: 400 })
-    const { models, error: failure } = await list(this.fetch, baseOf(auth), auth.key)
+    const base = await requestBase(auth, this.routes)
+    const { models, error: failure } = await list(this.fetch, base, auth.key)
     if (!models) throw Object.assign(new Error(failure?.replaceAll(auth.key, "…") || "无法获取模型列表"), { code: 502 })
-    const key = detectionKey(auth)
+    const key = detectionKey(auth, base)
     if (probe) {
-      const results = await detect(this.fetch, auth, models)
+      const results = await detect(this.fetch, auth, models, base)
       if (this.detections.size >= 32) this.detections.delete(this.detections.keys().next().value)
       this.detections.set(key, { results, at: Date.now() })
     }
-    const same = current && key === detectionKey(current)
-    return protocols(models, this.tested(auth), same ? current : null)
+    const same = current && key === detectionKey(current, this.activeBase(current))
+    const checked = protocols(models, this.tested(auth, base), same ? current : null, base)
+    if (auth.metadata?.base === AUTO) checked.base = base
+    return checked
   }
 
   // speed asks each of CodeZ's addresses (and a key's own typed one) for
@@ -403,7 +426,7 @@ export class Panel {
   async test(id, model, apis = APIS) {
     const { auth } = this.find(id)
     if (typeof model !== "string" || !model.trim()) throw Object.assign(new Error("选一个模型"), { code: 400 })
-    const base = baseOf(auth)
+    const base = await requestBase(auth, this.routes)
     const out = await Promise.all(apis.filter((a) => APIS.includes(a)).map((a) => tryAPI(this.fetch, a, base, auth.key, model.trim())))
     this.note(`测试 ${model}（${nameOf(auth) || tail(auth.key)}）：` + out.map((r) => `${r.api} ${r.ok ? r.ms + "ms" : "✗ " + (r.status || r.error)}`).join("，"))
     return { at: Date.now(), id, model, base, results: out }
@@ -432,25 +455,32 @@ export class Panel {
     const r = authWith(auth, change)
     if (r.error) throw Object.assign(new Error(r.error), { code: 400 })
     const next = r.auth
-    const moved = !auth || next.key !== auth.key || baseOf(next) !== baseOf(auth)
+    const moved = !auth || detectionKey(auth) !== detectionKey(next)
     const only = onlyOf(next)
     const selected = only.startsWith("use-") || (only === "gpt-responses" && onlyOf(auth) !== only)
     const validate = selected && (moved || change.only !== undefined)
-    const tested = this.tested(next)
-    const hit = validate && tested.find((x) => x.ok && "use-" + x.api === only)
-    if (hit) next.metadata.verifiedModel = hit.model
     let checked
     if (moved || validate) {
-      const c = await list(this.fetch, baseOf(next), next.key, only, 15000, next.metadata?.verifiedModel)
+      const base = await requestBase(next, this.routes)
+      const tested = this.tested(next, base)
+      const hit = validate && tested.find((x) => x.ok && "use-" + x.api === only)
+      const c = await list(this.fetch, base, next.key, only, 15000, hit?.model ?? verifiedFor(next, base))
       if (c.status === 401 || c.status === 403) throw Object.assign(new Error(`CodeZ 拒绝了这把密钥（HTTP ${c.status}）：${c.error}`), { code: 400 })
-      if (c.status !== 200) throw Object.assign(new Error(`${baseOf(next)} 没有列出模型（${c.status ? "HTTP " + c.status : c.error}），没有保存`), { code: 502 })
-      if (validate && !protocols(c.models, tested, next).choices.some((x) => x.value === only)) {
+      if (c.status !== 200) throw Object.assign(new Error(`${base} 没有列出模型（${c.status ? "HTTP " + c.status : c.error}），没有保存`), { code: 502 })
+      if (validate && !protocols(c.models, tested, next, base).choices.some((x) => x.value === only)) {
         throw Object.assign(new Error("当前密钥未检测到所选协议，请重新检测或选择自动"), { code: 400 })
       }
-      if (hit && c.models.some((m) => m.id === hit.model && declaredAPIs(m.id, m.types).includes(hit.api))) {
-        delete next.metadata.verifiedModel
+      if (hit) {
+        const listed = c.models.some((m) => m.id === hit.model && declaredAPIs(m.id, m.types).includes(hit.api))
+        if (listed) {
+          delete next.metadata.verifiedModel
+          delete next.metadata.verifiedBase
+        } else {
+          next.metadata.verifiedModel = hit.model
+          if (next.metadata.base === AUTO) next.metadata.verifiedBase = base
+        }
       }
-      checked = { at: Date.now(), key: next.key, base: baseOf(next), only, ...c }
+      checked = { at: Date.now(), key: next.key, base, only, ...c }
     }
     if (auth && detectionKey(this.find(id).auth) !== detectionKey(auth)) {
       throw Object.assign(new Error("密钥或地址已变更，请重新打开编辑"), { code: 409 })
@@ -458,7 +488,8 @@ export class Panel {
     await this.client.auth.set({ path: { id }, body: next })
     if (checked) this.checks.set(id, checked)
     this.registered = true
-    this.note(`${did} ${nameOf(next) || id}（${tail(next.key)} · ${new URL(baseOf(next)).host}）`)
+    this.syncRoutes()
+    this.note(`${did} ${nameOf(next) || id}（${tail(next.key)} · ${next.metadata?.base === AUTO ? "自动选路" : new URL(baseOf(next)).host}）`)
     return { id }
   }
 
@@ -468,6 +499,7 @@ export class Panel {
     // Magpie keeps the provider after logout. Its account list, not its
     // registration, determines signedIn; the native button still needs a hook.
     this.checks.delete(id)
+    this.syncRoutes()
     this.note(`已删除 ${nameOf(auth) || id}（${tail(auth.key)}）`)
     return { id }
   }
